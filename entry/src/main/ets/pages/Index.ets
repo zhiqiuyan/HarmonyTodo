@@ -1301,7 +1301,7 @@ struct Index {
     })
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(20)
-    .shadow({ radius: 16, color: '#20000000', offsetX: 0, offsetY: 6 })
+    .shadow({ radius: 16, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
     .margin({ left: 16, right: 16, top: 12, bottom: 8 })
     .flexShrink(0)
   }
@@ -1498,7 +1498,7 @@ struct Index {
     .backgroundColor(this.quadBg(item.quadrant))
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(20)
-    .shadow({ radius: 8, color: '#1A000000', offsetX: 0, offsetY: 2 })
+    .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
     .onClick(() => {
       this.openEditor(item);
     })
@@ -1697,7 +1697,7 @@ struct Index {
           .backgroundColor($r('app.color.card'))
           .backgroundBlurStyle(BlurStyle.Thin)
           .borderRadius(16)
-          .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
+          .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
           .onClick(() => {
             this.showRuler = true;
           })
@@ -1775,7 +1775,7 @@ struct Index {
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(16)
     .border({ width: { top: 3 }, color: this.quadrantDot(meta.key) })
-    .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
+    .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
     .onClick(() => {
       this.timelineFilter = meta.key;
       this.navTab = 0;
@@ -1835,7 +1835,7 @@ struct Index {
       .backgroundColor($r('app.color.glass'))
       .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius(16)
-      .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
+      .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
 
       Text('按象限筛选')
         .fontSize(14)

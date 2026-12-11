@@ -93,6 +93,10 @@
       "value": "#4DFFFFFF"
     },
     {
+      "name": "shadow",
+      "value": "#20000000"
+    },
+    {
       "name": "scrim",
       "value": "#66000000"
     },
