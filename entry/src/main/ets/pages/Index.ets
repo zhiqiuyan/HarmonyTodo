@@ -54,8 +54,8 @@ struct QuickInput {
       .fontColor($r('app.color.fg'))
       .height(this.boxHeight)
       .width('100%')
-      .borderRadius(10)
-      .padding({ left: 8, right: 8 })
+      .borderRadius(8)
+      .padding({ left: 12, right: 12 })
       .margin({ top: this.topMargin })
       .backgroundColor(this.boxBg)
       .onChange((value: string) => {
@@ -109,7 +109,7 @@ struct Index {
   @State showDone: boolean = false;
   @State doneTasks: TaskItem[] = [];
 
-  /** 底部导航当前页签：0=时间轴 1=归类（本周） 2=设置 */
+  /** 底部导航当前页签：0=今日（时间轴） 1=四象限矩阵 2=归类（本周） 3=设置 */
   @State navTab: number = 0;
   /** 导航项点击弹跳：记录正在弹跳的 tab（-1=无），驱动 scale 动画 */
   @State navBounceTab: number = -1;
@@ -781,6 +781,13 @@ struct Index {
     return `${q.text} —— ${q.author}`;
   }
 
+  /** Hero 头部日期行：月日 + 星期，使用系统日期对象格式化而非硬编码 */
+  private heroDateLine(): string {
+    const now: Date = new Date();
+    const week: string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    return `${now.getMonth() + 1}月${now.getDate()}日 · ${week[now.getDay()]}`;
+  }
+
   /* ==================== 设置 ==================== */
 
   private applyColorMode(mode: number): void {
@@ -844,18 +851,19 @@ struct Index {
     return `自定义 ${fontRatioOf(this.settings.fontMode).toFixed(2)}×`;
   }
 
-  /** 打开设置面板：顺带刷新系统字体比例，避免后台改过系统字号后显示过期 */
+  /** 打开设置页：顺带刷新系统字体比例，避免后台改过系统字号后显示过期 */
   private openSettings(): void {
     if (this.ctx !== undefined) {
       this.systemFontScale = FontScaleService.systemScale(this.ctx);
     }
     this.showSettings = true;
+    this.navTab = 3;
   }
 
-  /** 关闭设置面板：底部导航「设置」高亮随之回到时间轴 */
+  /** 关闭设置页：底部导航高亮回到今日 */
   private closeSettings(): void {
     this.showSettings = false;
-    if (this.navTab === 2) {
+    if (this.navTab === 3) {
       this.navTab = 0;
     }
   }
@@ -1233,28 +1241,68 @@ struct Index {
 
   /* ==================== 视图 ==================== */
 
+  /**
+   * 首页头部：鸿蒙沉浸光感 Hero。
+   * 渐变品牌底 + 系统模糊材质 + 规范字阶（标题 22fp / 正文 16fp / 辅助 12fp）。
+   * 保留原「名言 + 已完成」同行信息，完成入口移到右上角胶囊保持可达。
+   */
   @Builder
   Header() {
-    Row() {
-      Text(this.quoteLine())
-        .fontSize(12)
-        .fontColor($r('app.color.muted'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    Column() {
+      Row() {
+        Column() {
+          Text('象限待办')
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.on_hero'))
+          Text(this.heroDateLine())
+            .fontSize(12)
+            .fontColor($r('app.color.on_hero'))
+            .opacity(0.82)
+            .margin({ top: 4 })
+        }
+        .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
-      Text('已完成')
-        .fontSize(12)
-        .fontColor($r('app.color.fg'))
-        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .backgroundColor($r('app.color.card'))
-        .borderRadius(13)
-        .margin({ left: 10 })
+
+        // 完成入口：半透明玻璃胶囊，保持明暗底可读
+        Row({ space: 4 }) {
+          Text('已完成')
+            .fontSize(12)
+            .fontColor($r('app.color.on_hero'))
+          Text(this.completedToday.toString())
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.on_hero'))
+        }
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.glass'))
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .borderRadius(18)
         .onClick(() => {
           this.openDone();
         })
+      }
+      .width('100%')
+
+      Text(this.quoteLine())
+        .fontSize(12)
+        .fontColor($r('app.color.on_hero'))
+        .opacity(0.86)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .margin({ top: 16 })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 4 })
+    .padding({ left: 20, right: 20, top: 20, bottom: 20 })
+    .linearGradient({
+      angle: 135,
+      colors: [[$r('app.color.hero_start'), 0], [$r('app.color.hero_end'), 1]]
+    })
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(20)
+    .shadow({ radius: 16, color: '#20000000', offsetX: 0, offsetY: 6 })
+    .margin({ left: 16, right: 16, top: 12, bottom: 8 })
     .flexShrink(0)
   }
 
@@ -1273,7 +1321,7 @@ struct Index {
         Row() {
           Text('时间轴 · ' + (this.timelineFilter === 0
             ? '全部象限' : this.quadrantShort(this.timelineFilter)))
-            .fontSize(14)
+            .fontSize(18)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.fg'))
           Blank()
@@ -1446,9 +1494,11 @@ struct Index {
     }
     .width(this.capsuleLen(item.dueAt))
     .height(72)
-    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
     .backgroundColor(this.quadBg(item.quadrant))
-    .borderRadius(36)
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(20)
+    .shadow({ radius: 8, color: '#1A000000', offsetX: 0, offsetY: 2 })
     .onClick(() => {
       this.openEditor(item);
     })
@@ -1518,25 +1568,29 @@ struct Index {
       .margin({ top: 8 })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: this.keyboardVisible ? 0 : 12 })
+    .padding({ left: 16, right: 16, top: 10, bottom: this.keyboardVisible ? 0 : 12 })
+    .backgroundColor($r('app.color.glass'))
+    .backgroundBlurStyle(BlurStyle.Thin)
     .border({ width: { top: 1 }, color: $r('app.color.border') })
   }
 
-  /** 底部导航栏：时间轴 / 归类 / 设置（三个等宽 tab，图标 + 文字，无加号）
-   *  键盘弹起时隐藏：否则 RESIZE 会把导航栏顶到键盘上方，看起来跟着上弹并挡住输入区 */
+  /** 底部导航栏：今日 / 四象限 / 归类 / 设置（四个等宽 tab，图标 + 文字，无加号）
+   *  键盘弹起时隐藏：否则 RESIZE 会把导航栏顶到键盘上方，看起来跟着上弹并挡住输入区
+   *  视觉：半透明玻璃材质 + 系统模糊，选中态品牌蓝，符合鸿蒙沉浸光感范式 */
   @Builder
   BottomNav() {
     if (!this.keyboardVisible) {
       Row() {
-        this.NavItem(0, '时间轴', $r('sys.symbol.clock'))
-        this.NavItem(1, '归类', $r('sys.symbol.square_grid_2x2'))
-        this.NavItem(2, '设置', $r('sys.symbol.gearshape'))
+        this.NavItem(0, '今日', $r('sys.symbol.clock'))
+        this.NavItem(1, '四象限', $r('sys.symbol.square_grid_2x2'))
+        this.NavItem(2, '归类', $r('sys.symbol.checkmark_circle'))
+        this.NavItem(3, '设置', $r('sys.symbol.gearshape'))
       }
       .width('100%')
       .height(56)
       .padding({ left: 8, right: 8 })
-      // 与页面主体及底部安全区同为 bg，避免导航栏与其下方出现色差
-      .backgroundColor($r('app.color.bg'))
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .border({ width: { top: 1 }, color: $r('app.color.border') })
       .flexShrink(0)
     }
@@ -1573,9 +1627,158 @@ struct Index {
         this.showDone = false;
       }
       this.navTab = tab;
-      if (tab === 2) {
+      if (tab === 3) {
         this.openSettings();
       }
+    })
+  }
+
+  /**
+   * 四象限矩阵页：按「重要 / 紧急」两维把待办放进 2×2 矩阵。
+   * 每张卡片用象限语义色 + 光感材质 + 规范字阶，显示数量、判定提示与任务预览。
+   * 点卡片 = 在今日时间轴筛选该象限；点 + = 直接向该象限新增。
+   */
+  @Builder
+  MatrixPage() {
+    Column() {
+      // 页头
+      Column() {
+        Text('四象限')
+          .fontSize(30)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.fg'))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+        Text('先看重要，再看紧急 · 点击象限查看该区待办')
+          .fontSize(12)
+          .fontColor($r('app.color.muted'))
+          .width('100%')
+          .margin({ top: 4 })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 16, bottom: 12 })
+
+      // 2×2 矩阵：两行，每行两张等宽卡
+      Scroll() {
+        Column({ space: 12 }) {
+          Row({ space: 12 }) {
+            this.MatrixCard(QUADRANTS[0])
+            this.MatrixCard(QUADRANTS[1])
+          }
+          .width('100%')
+
+          Row({ space: 12 }) {
+            this.MatrixCard(QUADRANTS[2])
+            this.MatrixCard(QUADRANTS[3])
+          }
+          .width('100%')
+
+          // 判定尺入口
+          Row() {
+            Column() {
+              Text('四象限判定尺')
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.fg'))
+              Text('不确定放哪一格？用两问快速判定')
+                .fontSize(12)
+                .fontColor($r('app.color.muted'))
+                .margin({ top: 4 })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(16)
+              .fontColor([$r('app.color.muted')])
+              .rotate({ angle: -90 })
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundColor($r('app.color.card'))
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .borderRadius(16)
+          .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
+          .onClick(() => {
+            this.showRuler = true;
+          })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 16 })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor($r('app.color.bg'))
+  }
+
+  /** 矩阵单卡：象限语义色顶条 + 计数 + 提示 + 任务预览 */
+  @Builder
+  MatrixCard(meta: QuadrantMeta) {
+    Column() {
+      Row() {
+        Text('Q' + meta.key)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.quadrantDot(meta.key))
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .backgroundColor(this.quadBg(meta.key))
+          .borderRadius(10)
+        Blank()
+        Text(this.tasksOf(meta.key).length.toString())
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.quadrantDot(meta.key))
+      }
+      .width('100%')
+
+      Text(meta.name)
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.fg'))
+        .width('100%')
+        .margin({ top: 8 })
+
+      Text(meta.hint)
+        .fontSize(12)
+        .fontColor($r('app.color.muted'))
+        .width('100%')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .margin({ top: 2 })
+
+      Column({ space: 6 }) {
+        ForEach(this.tasksOf(meta.key).slice(0, 2), (item: TaskItem) => {
+          Row() {
+            Text(item.title)
+              .fontSize(12)
+              .fontColor($r('app.color.fg'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+        }, (item: TaskItem) => `mtx-${item.id}`)
+      }
+      .width('100%')
+      .margin({ top: 10 })
+      .constraintSize({ minHeight: 32 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 168 })
+    .padding(16)
+    .backgroundColor($r('app.color.card'))
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(16)
+    .border({ width: { top: 3 }, color: this.quadrantDot(meta.key) })
+    .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
+    .onClick(() => {
+      this.timelineFilter = meta.key;
+      this.navTab = 0;
     })
   }
 
@@ -1584,17 +1787,20 @@ struct Index {
   WeekPage() {
     Column() {
       Row() {
-        Text('本周待办')
-          .fontSize(20)
+        Text('归类')
+          .fontSize(30)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.fg'))
         Blank()
         Text('本周 ' + this.weekTotal() + ' 件')
           .fontSize(12)
           .fontColor($r('app.color.muted'))
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .backgroundColor($r('app.color.card'))
+          .borderRadius(16)
       }
       .width('100%')
-      .padding({ top: 8, bottom: 4 })
+      .padding({ top: 16, bottom: 4 })
 
       Row({ space: 6 }) {
         ForEach(['一', '二', '三', '四', '五', '六', '日'], (d: string, i: number) => {
@@ -1626,8 +1832,10 @@ struct Index {
       .height(150)
       .padding({ top: 14, bottom: 8 })
       .margin({ top: 10, bottom: 6 })
-      .backgroundColor($r('app.color.card'))
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius(16)
+      .shadow({ radius: 8, color: '#20000000', offsetX: 0, offsetY: 2 })
 
       Text('按象限筛选')
         .fontSize(14)
@@ -2571,33 +2779,19 @@ struct Index {
     .backgroundColor($r('app.color.bg'))
   }
 
+  /** 设置独立页（四页签第 4 页）：全屏显示，页头 + 分组滚动内容 */
   @Builder
-  SettingsPanel() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor($r('app.color.scrim'))
-        .onClick(() => {
-          this.closeSettings();
-        })
-
+  SettingsView() {
       Column() {
         Row() {
           Text('设置')
-            .fontSize(18)
+            .fontSize(30)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.fg'))
-          Blank()
-          Text('✕')
-            .fontSize(16)
-            .fontColor($r('app.color.muted'))
-            .padding(6)
-            .onClick(() => {
-              this.closeSettings();
-            })
+            .width('100%')
         }
         .width('100%')
+        .padding({ left: 16, right: 16, top: 16, bottom: 8 })
 
         Scroll() {
           Column() {
@@ -3061,20 +3255,15 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 18, right: 18, top: 18, bottom: 22 })
+      .padding({ left: 16, right: 16, bottom: 8 })
       .backgroundColor($r('app.color.bg'))
-    }
-    .width('100%')
-    .height('100%')
   }
 
   build() {
     Stack() {
       Column() {
-        if (this.navTab === 1) {
-          this.WeekPage()
-        } else {
-          // navTab 0（时间轴）与 2（设置抽屉打开时的背景）都显示时间轴
+        if (this.navTab === 0) {
+          // 今日：光感 Hero + 时间轴 + 底部输入行
           this.Header()
           if (this.ready) {
             this.Board()
@@ -3089,8 +3278,16 @@ struct Index {
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
           }
-          // B 方案主屏：底部输入行「记下要做的事」+ 四象限归入键，作为新建待办入口
           this.TimelineDock()
+        } else if (this.navTab === 1) {
+          // 四象限矩阵
+          this.MatrixPage()
+        } else if (this.navTab === 2) {
+          // 归类：本周负载
+          this.WeekPage()
+        } else {
+          // 设置：独立页
+          this.SettingsView()
         }
         this.BottomNav()
       }
@@ -3108,10 +3305,6 @@ struct Index {
 
       if (this.showDone) {
         this.DonePanel()
-      }
-
-      if (this.showSettings) {
-        this.SettingsPanel()
       }
 
       if (!this.agreed) {

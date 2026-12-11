@@ -2,11 +2,11 @@
   "color": [
     {
       "name": "start_window_background",
-      "value": "#F5F6F8"
+      "value": "#F5F6F7"
     },
     {
       "name": "bg",
-      "value": "#F5F6F8"
+      "value": "#F5F6F7"
     },
     {
       "name": "card",
@@ -14,63 +14,87 @@
     },
     {
       "name": "fg",
-      "value": "#1D1F23"
+      "value": "#181818"
     },
     {
       "name": "muted",
-      "value": "#6B7280"
+      "value": "#666666"
     },
     {
       "name": "border",
-      "value": "#E3E5E9"
+      "value": "#E8EAED"
     },
     {
       "name": "accent",
-      "value": "#2563EB"
+      "value": "#007DFF"
     },
     {
       "name": "accent_soft",
-      "value": "#E8EFFD"
+      "value": "#E8F3FF"
     },
     {
       "name": "danger",
-      "value": "#DC2626"
+      "value": "#FF3B30"
+    },
+    {
+      "name": "success",
+      "value": "#2E7D32"
+    },
+    {
+      "name": "warning",
+      "value": "#F5A623"
     },
     {
       "name": "q1_bg",
-      "value": "#FEE2E2"
+      "value": "#FDECEC"
     },
     {
       "name": "q2_bg",
-      "value": "#DBEAFE"
+      "value": "#E8F3FF"
     },
     {
       "name": "q3_bg",
-      "value": "#FEF3C7"
+      "value": "#FFF4E5"
     },
     {
       "name": "q4_bg",
-      "value": "#E7E9EC"
+      "value": "#F0F1F3"
     },
     {
       "name": "q1_dot",
-      "value": "#EF4444"
+      "value": "#E8514A"
     },
     {
       "name": "q2_dot",
-      "value": "#2563EB"
+      "value": "#007DFF"
     },
     {
       "name": "q3_dot",
-      "value": "#D97706"
+      "value": "#E8912D"
     },
     {
       "name": "q4_dot",
-      "value": "#9CA3AF"
+      "value": "#8A8D93"
+    },
+    {
+      "name": "hero_start",
+      "value": "#0A59F7"
+    },
+    {
+      "name": "hero_end",
+      "value": "#4DA3FF"
+    },
+    {
+      "name": "on_hero",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "glass",
+      "value": "#4DFFFFFF"
     },
     {
       "name": "scrim",
-      "value": "#66101418"
+      "value": "#66000000"
     },
     {
       "name": "on_accent",
