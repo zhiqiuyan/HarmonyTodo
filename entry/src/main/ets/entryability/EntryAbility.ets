@@ -1,8 +1,7 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { SettingsStore } from '../data/SettingsStore';
-import { FontScaleService } from '../data/FontScaleService';
 import { MODE_DARK, MODE_LIGHT, AppSettings } from '../model/AppSettings';
 
 const DOMAIN: number = 0x0000;
@@ -18,7 +17,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    // 先把外观与字体设置应用好，再加载页面，避免启动瞬间的浅色闪烁与字号跳变
+    AppStorage.setOrCreate('appearanceColorMode', this.context.config.colorMode);
+    // 先把外观设置应用好，再加载页面，避免启动瞬间的浅色闪烁
+    // 字号完全由 configuration.json 的 fontSizeScale:followSystem 跟随系统
     this.applyLaunchPreferences().then(() => {
       windowStage.loadContent('pages/Index', async (err) => {
         if (err.code) {
@@ -38,6 +39,10 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
+  onConfigurationUpdate(newConfig: Configuration): void {
+    AppStorage.setOrCreate('appearanceColorMode', newConfig.colorMode);
+  }
+
   private async applyLaunchPreferences(): Promise<void> {
     try {
       await SettingsStore.init(this.context);
@@ -50,8 +55,7 @@ export default class EntryAbility extends UIAbility {
         target = ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
       }
       this.context.getApplicationContext().setColorMode(target);
-      // 自定义字号档位需在页面加载前生效；「跟随系统」不干预，由 configuration.json 驱动
-      FontScaleService.applyOnLaunch(this.context, settings.fontMode);
+      // 字体不再在应用内干预，完全跟随系统字号（configuration.json followSystem）
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'apply launch preferences failed: %{public}s', (err as Error).message);
     }

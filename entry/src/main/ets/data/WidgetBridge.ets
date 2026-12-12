@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { formBindingData, formProvider } from '@kit.FormKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { WidgetData, WidgetPayload } from '../widget/WidgetData';
+import { WidgetData } from '../widget/WidgetData';
 import { FormStore } from './FormStore';
 
 const DOMAIN: number = 0x0000;
@@ -21,16 +21,16 @@ export class WidgetBridge {
     if (ids.length === 0) {
       return;
     }
-    let payload: WidgetPayload;
+    let binding: formBindingData.FormBindingData;
     try {
-      payload = await WidgetData.build(context);
+      binding = await WidgetData.buildBindingData(context);
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'build widget payload failed: %{public}s', (err as Error).message);
       return;
     }
     for (let i = 0; i < ids.length; i++) {
       try {
-        await formProvider.updateForm(ids[i], formBindingData.createFormBindingData(payload));
+        await formProvider.updateForm(ids[i], binding);
       } catch (err) {
         hilog.warn(DOMAIN, TAG, 'update form %{public}s failed: %{public}s', ids[i], (err as Error).message);
       }

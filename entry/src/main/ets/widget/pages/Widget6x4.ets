@@ -1,7 +1,7 @@
 /**
  * 6*4 桌面卡片（大卡片）
  * 与主界面保持同一套视觉：顶栏为每日一言 + 今日完成；
- * 四象限格 = 象限全名 + 数量 + 空态提示（与主界面同文案）+ 任务行（勾选框样式）。
+ * 四象限格 = 象限全名（加粗）+ 数量 + 任务行（勾选框样式），空态保留简短提示。
  * （HarmonyOS 卡片尺寸枚举没有 4*6，宽幅档位即 6*4。）
  */
 let storage6x4: LocalStorage = new LocalStorage();
@@ -34,6 +34,21 @@ struct Widget6x4 {
   @LocalStorageProp('linesPerQ') linesPerQ: number = 3;
   @LocalStorageProp('quoteText') quoteText: string = '';
   @LocalStorageProp('updatedText') updatedText: string = '';
+  @LocalStorageProp('bgKey') bgKey: number = 0;
+  @LocalStorageProp('imgSrc') imgSrc: string = '';
+
+  /** 内置底纹 key → 资源；0 表示无底纹 */
+  private builtinBg(): Resource | undefined {
+    if (this.bgKey === 1) return $r('app.media.bg_paper');
+    if (this.bgKey === 2) return $r('app.media.bg_grid');
+    if (this.bgKey === 3) return $r('app.media.bg_wave');
+    if (this.bgKey === 4) return $r('app.media.bg_dots');
+    if (this.bgKey === 5) return $r('app.media.bg_diagonal');
+    if (this.bgKey === 6) return $r('app.media.bg_check');
+    if (this.bgKey === 7) return $r('app.media.bg_cloud');
+    if (this.bgKey === 8) return $r('app.media.bg_ripple');
+    return undefined;
+  }
 
   private tasksOf(key: number): WTask6x4[] {
     const raw: string = key === 1 ? this.q1Json : key === 2 ? this.q2Json :
@@ -102,14 +117,14 @@ struct Widget6x4 {
     .width('100%')
   }
 
-  /** 象限格：头部 = 象限全名 + 数量（同主界面）；空态 = 主界面同款提示语 */
+  /** 象限格：头部 = 加粗象限全名 + 数量；空态保留简短提示 */
   @Builder
   Cell(key: number, title: string) {
     Column() {
       Row() {
         Text(title)
           .fontSize(11)
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.fg'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -155,7 +170,28 @@ struct Widget6x4 {
   }
 
   build() {
-    Column({ space: 6 }) {
+    Stack() {
+      // 背景层：自定义图片（formImages）或内置底纹资源，铺满裁切
+      if (this.imgSrc.length > 0) {
+        Image(this.imgSrc)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      } else if (this.builtinBg() !== undefined) {
+        Image(this.builtinBg())
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      }
+      // 遮罩：保证前景文字在任意背景上可读（仅在有背景时出现）
+      if (this.imgSrc.length > 0 || this.builtinBg() !== undefined) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.widget_bg_scrim'))
+      }
+
+      Column({ space: 6 }) {
       Row() {
         Text(this.quoteText)
           .fontSize(10)
@@ -194,13 +230,16 @@ struct Widget6x4 {
         .opacity(0.7)
         .width('100%')
         .textAlign(TextAlign.End)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(10)
+      .onClick(() => {
+        this.open();
+      })
     }
     .width('100%')
     .height('100%')
-    .padding(10)
     .backgroundColor($r('app.color.card'))
-    .onClick(() => {
-      this.open();
-    })
   }
 }

@@ -13,23 +13,22 @@ export const MODE_SYSTEM: number = 0;
 export const MODE_LIGHT: number = 1;
 export const MODE_DARK: number = 2;
 
-/** 字体档位：0 跟随系统，1-4 为应用内固定比例（覆盖系统字号） */
-export const FONT_FOLLOW: number = 0;
-export const FONT_SMALL: number = 1;
-export const FONT_NORMAL: number = 2;
-export const FONT_LARGE: number = 3;
-export const FONT_XLARGE: number = 4;
+/** 页面背景色：0 默认浅灰 / 1 暖米 / 2 冷蓝 / 3 薄荷 */
+export const BG_DEFAULT: number = 0;
+export const BG_WARM: number = 1;
+export const BG_COOL: number = 2;
+export const BG_MINT: number = 3;
 
-/** 档位 → 绝对缩放比；索引即档位值 */
-const FONT_RATIOS: number[] = [1, 0.9, 1, 1.15, 1.3];
-
-/** 档位对应比例；跟随系统时返回 1（实际值由系统配置决定） */
-export function fontRatioOf(mode: number): number {
-  if (mode < 0 || mode >= FONT_RATIOS.length) {
-    return 1;
-  }
-  return FONT_RATIOS[mode];
-}
+/** 背景图片：0 无（纯色）/ 1 纸纹 / 2 网格 / 3 柔波 / 4 星点 / 5 斜纹 / 6 方格 / 7 云雾 / 8 涟漪 */
+export const BGI_NONE: number = 0;
+export const BGI_PAPER: number = 1;
+export const BGI_GRID: number = 2;
+export const BGI_WAVE: number = 3;
+export const BGI_DOTS: number = 4;
+export const BGI_DIAGONAL: number = 5;
+export const BGI_CHECK: number = 6;
+export const BGI_CLOUD: number = 7;
+export const BGI_RIPPLE: number = 8;
 
 export class AppSettings {
   /** 新建任务默认落入的象限 */
@@ -42,8 +41,16 @@ export class AppSettings {
   showCompletedToday: boolean = true;
   /** 大卡片（6*4）显示的清单条数 */
   widgetLines: number = 3;
-  /** 字体档位：0 跟随系统 / 1 小 / 2 标准 / 3 大 / 4 特大 */
-  fontMode: number = FONT_FOLLOW;
+  /** 页面背景：0 默认 / 1 暖米 / 2 冷蓝 / 3 薄荷 */
+  bgMode: number = BG_DEFAULT;
+  /** 背景图片：0 无（用纯色）/ 1 纸纹 / 2 网格 / 3 柔波 / 4 星点 / 5 斜纹 / 6 方格 / 7 云雾 / 8 涟漪 */
+  bgImage: number = BGI_NONE;
+  /** 用户自选背景图片路径（应用沙盒内），非空时优先于内置底图 */
+  bgCustomPath: string = '';
+  /** 智感握姿：底部新增按钮跟随握持手左右切换 */
+  handedEnabled: boolean = true;
+  /** 时间线胶囊不透明度：10-90（百分比），越低越透，配合玻璃模糊 */
+  capsuleAlpha: number = 30;
 
   copy(): AppSettings {
     const next: AppSettings = new AppSettings();
@@ -52,7 +59,11 @@ export class AppSettings {
     next.colorMode = this.colorMode;
     next.showCompletedToday = this.showCompletedToday;
     next.widgetLines = this.widgetLines;
-    next.fontMode = this.fontMode;
+    next.bgMode = this.bgMode;
+    next.bgImage = this.bgImage;
+    next.bgCustomPath = this.bgCustomPath;
+    next.handedEnabled = this.handedEnabled;
+    next.capsuleAlpha = this.capsuleAlpha;
     return next;
   }
 }
@@ -75,7 +86,6 @@ export const SORT_OPTIONS: SettingOption[] = [
 ];
 
 export const COLOR_MODE_OPTIONS: SettingOption[] = [
-  new SettingOption(MODE_SYSTEM, '跟随系统'),
   new SettingOption(MODE_LIGHT, '浅色'),
   new SettingOption(MODE_DARK, '深色')
 ];
@@ -86,10 +96,21 @@ export const WIDGET_LINE_OPTIONS: SettingOption[] = [
   new SettingOption(5, '5 条')
 ];
 
-export const FONT_MODE_OPTIONS: SettingOption[] = [
-  new SettingOption(FONT_FOLLOW, '跟随系统'),
-  new SettingOption(FONT_SMALL, '小'),
-  new SettingOption(FONT_NORMAL, '标准'),
-  new SettingOption(FONT_LARGE, '大'),
-  new SettingOption(FONT_XLARGE, '特大')
+export const BG_MODE_OPTIONS: SettingOption[] = [
+  new SettingOption(BG_DEFAULT, '默认'),
+  new SettingOption(BG_WARM, '暖米'),
+  new SettingOption(BG_COOL, '冷蓝'),
+  new SettingOption(BG_MINT, '薄荷')
+];
+
+export const BG_IMAGE_OPTIONS: SettingOption[] = [
+  new SettingOption(BGI_NONE, '无'),
+  new SettingOption(BGI_PAPER, '纸纹'),
+  new SettingOption(BGI_GRID, '网格'),
+  new SettingOption(BGI_WAVE, '柔波'),
+  new SettingOption(BGI_DOTS, '星点'),
+  new SettingOption(BGI_DIAGONAL, '斜纹'),
+  new SettingOption(BGI_CHECK, '方格'),
+  new SettingOption(BGI_CLOUD, '云雾'),
+  new SettingOption(BGI_RIPPLE, '涟漪')
 ];

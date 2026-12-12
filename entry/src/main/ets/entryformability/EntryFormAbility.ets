@@ -52,8 +52,8 @@ export default class EntryFormAbility extends FormExtensionAbility {
     try {
       await FormStore.init(this.context);
       await FormStore.add(formId);
-      const payload: WidgetPayload = await WidgetData.build(this.context);
-      await formProvider.updateForm(formId, formBindingData.createFormBindingData(payload));
+      const binding: formBindingData.FormBindingData = await WidgetData.buildBindingData(this.context);
+      await formProvider.updateForm(formId, binding);
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'push form data failed: %{public}s', (err as Error).message);
     }

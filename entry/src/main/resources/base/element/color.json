@@ -1,12 +1,28 @@
 {
   "color": [
     {
+      "name": "widget_bg_scrim",
+      "value": "#B3FFFFFF"
+    },
+    {
       "name": "start_window_background",
       "value": "#F5F6F7"
     },
     {
       "name": "bg",
       "value": "#F5F6F7"
+    },
+    {
+      "name": "bg_warm",
+      "value": "#FBF3E8"
+    },
+    {
+      "name": "bg_cool",
+      "value": "#EAF2FB"
+    },
+    {
+      "name": "bg_mint",
+      "value": "#EAF6EF"
     },
     {
       "name": "card",
@@ -77,6 +93,22 @@
       "value": "#8A8D93"
     },
     {
+      "name": "q1_glass",
+      "value": "#33E8514A"
+    },
+    {
+      "name": "q2_glass",
+      "value": "#33007DFF"
+    },
+    {
+      "name": "q3_glass",
+      "value": "#33E8912D"
+    },
+    {
+      "name": "q4_glass",
+      "value": "#338A8D93"
+    },
+    {
       "name": "hero_start",
       "value": "#0A59F7"
     },
@@ -90,7 +122,7 @@
     },
     {
       "name": "glass",
-      "value": "#4DFFFFFF"
+      "value": "#33FFFFFF"
     },
     {
       "name": "shadow",
@@ -103,6 +135,10 @@
     {
       "name": "on_accent",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "settings_card",
+      "value": "#FFFFFFFF"
     },
     {
       "name": "transparent",

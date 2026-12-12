@@ -39,6 +39,10 @@
     {
       "name": "reason_calendar",
       "value": "把带截止日的待办写入系统日历，便于在日历中查看与提醒"
+    },
+    {
+      "name": "reason_handedness",
+      "value": "识别握持手，让底部导航自动移到拇指易达的一侧"
     }
   ]
 }

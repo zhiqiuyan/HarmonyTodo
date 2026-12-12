@@ -1,6 +1,6 @@
 /**
  * 4*4 桌面卡片（中卡片，接近方形）
- * 四象限铺满整卡：每格头部是名称与计数，格内直接列出该象限的任务标题。
+ * 四象限铺满整卡：每格头部是加粗名称与计数，格内直接列出该象限的任务标题。
  */
 let storage4x4: LocalStorage = new LocalStorage();
 
@@ -29,6 +29,21 @@ struct Widget4x4 {
   @LocalStorageProp('q2Json') q2Json: string = '[]';
   @LocalStorageProp('q3Json') q3Json: string = '[]';
   @LocalStorageProp('q4Json') q4Json: string = '[]';
+  @LocalStorageProp('bgKey') bgKey: number = 0;
+  @LocalStorageProp('imgSrc') imgSrc: string = '';
+
+  /** 内置底纹 key → 资源；0 表示无底纹 */
+  private builtinBg(): Resource | undefined {
+    if (this.bgKey === 1) return $r('app.media.bg_paper');
+    if (this.bgKey === 2) return $r('app.media.bg_grid');
+    if (this.bgKey === 3) return $r('app.media.bg_wave');
+    if (this.bgKey === 4) return $r('app.media.bg_dots');
+    if (this.bgKey === 5) return $r('app.media.bg_diagonal');
+    if (this.bgKey === 6) return $r('app.media.bg_check');
+    if (this.bgKey === 7) return $r('app.media.bg_cloud');
+    if (this.bgKey === 8) return $r('app.media.bg_ripple');
+    return undefined;
+  }
 
   /** 4*4 格子小，每格最多展示 3 条 */
   private static MAX_LINES: number = 3;
@@ -83,7 +98,7 @@ struct Widget4x4 {
       Row() {
         Text(title)
           .fontSize(9)
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.muted'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -126,7 +141,27 @@ struct Widget4x4 {
   }
 
   build() {
-    Column({ space: 5 }) {
+    Stack() {
+      // 背景层：自定义图片（formImages）或内置底纹资源，铺满裁切
+      if (this.imgSrc.length > 0) {
+        Image(this.imgSrc)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      } else if (this.builtinBg() !== undefined) {
+        Image(this.builtinBg())
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+      }
+      if (this.imgSrc.length > 0 || this.builtinBg() !== undefined) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.widget_bg_scrim'))
+      }
+
+      Column({ space: 5 }) {
       Row({ space: 6 }) {
         this.Cell(1, '重要紧急')
         this.Cell(2, '重要不急')
@@ -140,13 +175,16 @@ struct Widget4x4 {
       }
       .width('100%')
       .layoutWeight(1)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(8)
+      .onClick(() => {
+        this.open();
+      })
     }
     .width('100%')
     .height('100%')
-    .padding(8)
     .backgroundColor($r('app.color.card'))
-    .onClick(() => {
-      this.open();
-    })
   }
 }

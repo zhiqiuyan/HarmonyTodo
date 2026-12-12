@@ -1,4 +1,7 @@
 import { common } from '@kit.AbilityKit';
+import { formBindingData } from '@kit.FormKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AccountStore } from '../data/AccountStore';
 import { SettingsStore } from '../data/SettingsStore';
 import { TaskRepository } from '../data/TaskRepository';
@@ -11,6 +14,11 @@ export interface WidgetTaskJson {
   t: string;
   o: boolean;
   d: string;
+}
+
+/** 卡片 formImages：图片标识 → 文件描述符 */
+interface WidgetFormImages {
+  widgetBg: number;
 }
 
 /**
@@ -35,6 +43,12 @@ export class WidgetPayload {
   /** 每日一言（与主界面一致） */
   quoteText: string = '';
   updatedText: string = '';
+  /** 背景：内置底纹 key（0 无 / 1-8 对应 bg_paper..bg_ripple） */
+  bgKey: number = 0;
+  /** 背景图标识：有自定义图片时为 'widgetBg'，卡片端据此从 formImages 取图 */
+  imgSrc: string = '';
+  /** 自定义背景图 fd 映射（构造 binding 时填充，不参与默认载荷） */
+  formImages?: WidgetFormImages = undefined;
 }
 
 const EMPTY_HINT: string = '还没有待办，点开应用加一条';
@@ -56,7 +70,14 @@ export class WidgetData {
     payload.total = tasks.length;
     payload.doneToday = await repo.countCompletedSince(DateUtil.todayStart());
     payload.updatedText = WidgetData.clock(Date.now());
-    payload.linesPerQ = SettingsStore.current().widgetLines;
+    const settings = SettingsStore.current();
+    payload.linesPerQ = settings.widgetLines;
+    // 背景同步：自定义图片优先，其次内置底纹 key
+    if (settings.bgCustomPath.length > 0) {
+      payload.imgSrc = 'widgetBg';
+    } else {
+      payload.bgKey = settings.bgImage;
+    }
     const quote: QuoteItem = dailyQuote();
     payload.quoteText = `${quote.text} —— ${quote.author}`;
 
@@ -80,6 +101,36 @@ export class WidgetData {
     payload.q3Json = JSON.stringify(WidgetData.toJson(perQ[2]));
     payload.q4Json = JSON.stringify(WidgetData.toJson(perQ[3]));
     return payload;
+  }
+
+  /**
+   * 构建带背景图的卡片数据包。
+   * 内置底纹由卡片端按 bgKey 引用 $r 资源；自定义图片走 formImages 传 fd
+   * （ArkTS 卡片不支持 file:// 路径与 PixelMap，只能走 fd 通道）。
+   */
+  static async buildBindingData(context: common.Context): Promise<formBindingData.FormBindingData> {
+    const payload: WidgetPayload = await WidgetData.build(context);
+    if (payload.imgSrc.length > 0) {
+      const settings = SettingsStore.current();
+      let fd: number = -1;
+      try {
+        fd = fs.openSync(settings.bgCustomPath, fs.OpenMode.READ_ONLY).fd;
+        payload.formImages = { widgetBg: fd };
+      } catch (err) {
+        hilog.warn(0x0000, 'QuadrantTodo', 'open widget bg failed: %{public}s', (err as Error).message);
+        payload.imgSrc = '';
+      }
+      const binding = formBindingData.createFormBindingData(payload);
+      if (fd >= 0) {
+        try {
+          fs.closeSync(fd);
+        } catch (err) {
+          hilog.warn(0x0000, 'QuadrantTodo', 'close widget bg fd failed: %{public}s', (err as Error).message);
+        }
+      }
+      return binding;
+    }
+    return formBindingData.createFormBindingData(payload);
   }
 
   /** 象限任务转卡片行：标题 + 逾期标记 + 到期标签 */

@@ -54,4 +54,4 @@ echo "使用 hvigor: $HVIGORW"
   --no-daemon
 
 echo "---- 产物 ----"
-find entry/build -name "*.hap" -exec ls -lh {} \;
+ls -lh entry/build/default/outputs/default/*.hap

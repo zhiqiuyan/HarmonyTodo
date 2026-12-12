@@ -1,13 +1,16 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { motion } from '@kit.MultimodalAwarenessKit';
 import { window, KeyboardAvoidMode, curves } from '@kit.ArkUI';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { image } from '@kit.ImageKit';
 import { QuadrantMeta, QUADRANTS, TaskItem, Q1, Q2 } from '../model/TaskItem';
 import { Account } from '../model/Account';
 import { dailyQuote, QuoteItem } from '../model/Quote';
 import {
-  AppSettings, COLOR_MODE_OPTIONS, FONT_FOLLOW, FONT_MODE_OPTIONS, fontRatioOf, MODE_DARK, MODE_LIGHT, MODE_SYSTEM,
-  SettingOption, SORT_OPTIONS, WIDGET_LINE_OPTIONS
+  AppSettings, BG_IMAGE_OPTIONS, COLOR_MODE_OPTIONS,
+  MODE_DARK, MODE_LIGHT, MODE_SYSTEM, SORT_OPTIONS, SettingOption
 } from '../model/AppSettings';
 import { TaskRepository } from '../data/TaskRepository';
 import { AccountStore } from '../data/AccountStore';
@@ -16,18 +19,16 @@ import { PrefStore } from '../data/PrefStore';
 import { WidgetBridge } from '../data/WidgetBridge';
 import { HuaweiAuthService, HuaweiIdProfile } from '../data/HuaweiAuthService';
 import { BackupService, BackupResult } from '../data/BackupService';
-import { CalSyncService, CalSyncConfig } from '../data/CalSyncService';
 import { LocalCalService, LocalCalResult } from '../data/LocalCalService';
-import { FontScaleService } from '../data/FontScaleService';
 import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '1.1.7';
-/** 协议版本：内容有实质变更时 +1，用户需重新确认 */
-const AGREEMENT_VERSION: number = 1;
+const APP_VERSION: string = '2.0';
+/** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
-const KEY_AGREE_VERSION: string = 'agree_version';
+/** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
+const GLASS_ALPHA: number = 20;
 
 
 /**
@@ -42,22 +43,31 @@ struct QuickInput {
   @Prop boxHeight: number = 32;
   @Prop fontSize: number = 12;
   @Prop boxBg: ResourceColor = Color.Transparent;
+  /** 是否启用玻璃模糊；键盘同色面板传 false */
+  @Prop blurEnabled: boolean = true;
+  @Prop textColor: ResourceColor = $r('app.color.fg');
+  @Prop hintColor: ResourceColor = $r('app.color.muted');
   @Prop topMargin: number = 0;
+  @Prop inputId: string = '';
+  /** 右侧叠加关闭按钮时为文字预留的空间（vp） */
+  @Prop suffixSpace: number = 0;
   onCommit: () => void = () => {
   };
 
   build() {
     TextInput({ placeholder: this.placeholder, text: this.text })
-      .placeholderColor($r('app.color.muted'))
+      .placeholderColor(this.hintColor)
       .placeholderFont({ size: this.fontSize })
       .fontSize(this.fontSize)
-      .fontColor($r('app.color.fg'))
+      .fontColor(this.textColor)
       .height(this.boxHeight)
       .width('100%')
       .borderRadius(8)
-      .padding({ left: 12, right: 12 })
+      .padding({ left: 12, right: 12 + this.suffixSpace })
       .margin({ top: this.topMargin })
       .backgroundColor(this.boxBg)
+      .backgroundBlurStyle(this.blurEnabled ? BlurStyle.Thin : BlurStyle.NONE)
+      .id(this.inputId)
       .onChange((value: string) => {
         this.text = value;
       })
@@ -81,14 +91,18 @@ struct Index {
   /** 账号与设置（账号仅作数据维度，不再提供管理界面） */
   @State account: Account = new Account();
   @State settings: AppSettings = new AppSettings();
+  /** 系统深浅色实时同步：键盘与动态配色共用同一外观来源 */
+  @StorageProp('appearanceColorMode') appearanceColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   @State showSettings: boolean = false;
 
-  /** 用户协议：false 时全屏展示协议页，同意前无法使用应用 */
+  /** 协议与隐私说明：false 时全屏展示首启页，同意前无法使用应用；设置内不再提供查看入口 */
   @State agreed: boolean = true;
 
-  /** 设置页「关于」是否展开，默认折叠 */
-  @State aboutExpanded: boolean = false;
+  /** 设置页两级菜单：-1=一级分类列表，0=通用 1=偏好 2=同步 3=关于；默认一级 */
+  @State settingsGroup: number = -1;
 
+  /** 新建待办底部输入行：点悬浮加号浮出，随键盘上浮；编辑已有待办仍走全屏编辑器 */
+  @State showDock: boolean = false;
   /** 编辑面板 */
   @State showEditor: boolean = false;
   @State editingId: number = 0;
@@ -98,6 +112,11 @@ struct Index {
   @State draftImportant: boolean = false;
   @State draftDate: Date = new Date();
   @State showCalendar: boolean = false;
+  /** 新建待办日期弹窗：DatePicker 上下滑动选择，确认前先放临时日期 */
+  @State showDatePicker: boolean = false;
+  @State pickedDate: Date = new Date();
+  /** 日期弹窗回写目标：false=全屏编辑页 draftDue，true=底部输入行 dockDue */
+  @State datePickerForDock: boolean = false;
   /** B 方案编辑屏：当前状态（待办中 / 已完成） */
   @State draftDone: boolean = false;
   @State editingDone: boolean = false;
@@ -109,14 +128,38 @@ struct Index {
   @State showDone: boolean = false;
   @State doneTasks: TaskItem[] = [];
 
-  /** 底部导航当前页签：0=今日（时间轴） 1=四象限矩阵 2=归类（本周） 3=设置 */
-  @State navTab: number = 0;
+  /** 底部导航当前页签：0=时间轴 1=四象限矩阵 2=归类统计 3=设置；v3 启动默认落在四象限 */
+  @State navTab: number = 1;
   /** 导航项点击弹跳：记录正在弹跳的 tab（-1=无），驱动 scale 动画 */
   @State navBounceTab: number = -1;
+  /** 智感握姿：底部导航整组跟手（左手时靠左，右手 / 未识别时靠右） */
+  @State handedEnabled: boolean = true;
+  @State navLeft: boolean = false;
+  private holdingHandCallback: Callback<motion.HoldingHandStatus> = (status: motion.HoldingHandStatus): void => {
+    if (!this.handedEnabled) {
+      return;
+    }
+    if (status === motion.HoldingHandStatus.LEFT_HAND_HELD) {
+      this.navLeft = true;
+    } else if (status === motion.HoldingHandStatus.RIGHT_HAND_HELD) {
+      this.navLeft = false;
+    }
+  };
+
+  /** 归类统计负载粒度：0=日 1=周 2=月（默认周） */
+  @State loadGran: number = 1;
 
   /** 时间轴主屏：象限筛选（0=全部）与统一输入行 */
   @State timelineFilter: number = 0;
   @State timelineInput: string = '';
+  /** 时间轴新建待办的排期：0=无排期（默认） */
+  @State dockDue: number = 0;
+  /** 新建行当前选中的象限：仅用于按钮加深反馈，不改变「有字归入/无字筛选」逻辑 */
+  @State dockQuadrant: number = 0;
+  /** 输入行编辑态：>0 表示正在修改该待办（复用新建行与同一套键盘交互） */
+  @State dockEditId: number = 0;
+  /** 编辑态保留原重要标记，避免经输入行保存时丢失 */
+  @State dockEditImportant: boolean = false;
 
   /** 四个格子的快速输入框内容（编辑面板与兼容旧数据保留） */
   @State inputQ1: string = '';
@@ -135,16 +178,6 @@ struct Index {
   @State lastBackupText: string = '';
   @State backupBusy: boolean = false;
 
-  /** 日历订阅（Gitee 托管 ICS） */
-  @State calEnabled: boolean = false;
-  @State calOwner: string = '';
-  @State calRepo: string = '';
-  @State calToken: string = '';
-  @State calUrl: string = '';
-  @State calLastSync: string = '';
-  @State calBusy: boolean = false;
-  private calSyncGuard: number = 0;
-
   /** 本机日历（HarmonyOS Calendar Kit） */
   @State localCalEnabled: boolean = false;
   @State localCalLast: string = '';
@@ -154,11 +187,10 @@ struct Index {
   /** 沉浸式安全区避让（vp） */
   @State topInset: number = 0;
   @State bottomInset: number = 0;
+  /** 全屏高度（vp）：仅在初始化、键盘未弹起时读取一次，背景层固定用它，避免键盘 RESIZE 时背景跟着上移 */
+  @State fullScreenHeight: number = 0;
   /** 软键盘是否弹起：弹起时归零底部留白，让输入行贴住键盘上沿 */
   @State keyboardVisible: boolean = false;
-
-  /** 系统当前字体缩放比，仅用于设置页展示 */
-  @State systemFontScale: number = 1;
 
   private ctx: common.UIAbilityContext | undefined = undefined;
 
@@ -166,9 +198,27 @@ struct Index {
     // 官方推荐：底部操作栏被键盘遮挡时用压缩模式，内容区高度减去键盘高度
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     this.boot();
+    // 智感握姿：按住握持手状态变化时整组迁移底部导航；不支持的机型保持默认布局
+    try {
+      if (canIUse('SystemCapability.MultimodalAwareness.Motion')) {
+        motion.on('holdingHandChanged', this.holdingHandCallback);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'holdingHandChanged subscribe failed: %{public}s', (error as Error).message);
+    }
   }
 
-  /** 协议未确认前拦截返回键，只能选择同意或退出 */
+  aboutToDisappear(): void {
+    try {
+      if (canIUse('SystemCapability.MultimodalAwareness.Motion')) {
+        motion.off('holdingHandChanged', this.holdingHandCallback);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'holdingHandChanged unsubscribe failed: %{public}s', (error as Error).message);
+    }
+  }
+
+  /** 首启协议未确认前拦截返回键 */
   onBackPress(): boolean {
     return !this.agreed;
   }
@@ -183,28 +233,32 @@ struct Index {
       await AccountStore.init(context);
       await SettingsStore.init(context);
       this.settings = SettingsStore.current();
+      await this.loadCustomBg();
+      this.handedEnabled = this.settings.handedEnabled;
+      if (!this.handedEnabled) {
+        this.navLeft = false;
+      }
       this.account = AccountStore.active();
-      this.systemFontScale = FontScaleService.systemScale(context);
-      this.agreed = PrefStore.getBool(KEY_AGREE_ACCEPTED, false)
-        && PrefStore.getNumber(KEY_AGREE_VERSION, 0) >= AGREEMENT_VERSION;
+      this.agreed = PrefStore.getBool(KEY_AGREE_ACCEPTED, false);
 
       const repo: TaskRepository = TaskRepository.getInstance();
       await repo.init(context);
       repo.useAccount(this.account.id);
-      this.applyColorMode(this.settings.colorMode);
+      this.applyEffectiveColorMode();
       this.refreshHuaweiState();
-      this.autoBackup = BackupService.autoEnabled();
+      // 自动备份入口已移除：关闭历史设置中残留的自动备份，避免后台继续上传
+      this.autoBackup = false;
+      try {
+        await BackupService.setAutoEnabled(false);
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'disable auto backup failed: %{public}s', (err as Error).message);
+      }
       this.refreshBackupState();
-      await CalSyncService.init(context);
-      this.refreshCalState();
       await LocalCalService.init(context);
       this.refreshLocalCalState();
       this.computeInsets();
       await this.reload();
       this.ready = true;
-      if (this.autoBackup && HuaweiAuthService.loggedIn()) {
-        this.runAutoBackup();
-      }
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'boot failed: %{public}s', (err as Error).message);
       this.toast('初始化失败：' + (err as Error).message);
@@ -219,7 +273,15 @@ struct Index {
     try {
       const win: window.Window = await window.getLastWindow(this.ctx);
       win.on('keyboardHeightChange', (height: number) => {
-        this.keyboardVisible = height > 0;
+        const wasVisible: boolean = this.keyboardVisible;
+        const nowVisible: boolean = height > 0;
+        this.keyboardVisible = nowVisible;
+        // 键盘由可见收起（点键盘小三角）时，输入行已失去存在意义；
+        // 不关则残留半截在底部挡住主页面。用「可见→不可见」跃迁判断，
+        // 避免输入法切换瞬间的 0 高度误触发。
+        if (wasVisible && !nowVisible && this.showDock) {
+          this.closeDock();
+        }
       });
       const sysArea: window.AvoidArea =
         win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
@@ -227,9 +289,12 @@ struct Index {
         win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       this.topInset = this.getUIContext().px2vp(sysArea.topRect.height);
       this.bottomInset = this.getUIContext().px2vp(navArea.bottomRect.height);
+      // 键盘未弹起时的窗口高度即全屏高度，固定给背景层使用
+      this.fullScreenHeight = this.getUIContext().px2vp(win.getWindowProperties().windowRect.height);
     } catch (err) {
       this.topInset = 0;
       this.bottomInset = 0;
+      this.fullScreenHeight = 0;
     }
   }
 
@@ -276,89 +341,6 @@ struct Index {
     const d: Date = new Date(ms);
     const p = (n: number): string => n.toString().padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  }
-
-  private refreshCalState(): void {
-    const cfg: CalSyncConfig = CalSyncService.getConfig();
-    this.calEnabled = cfg.enabled;
-    this.calOwner = cfg.owner;
-    this.calRepo = cfg.repo;
-    this.calToken = cfg.token;
-    this.calUrl = CalSyncService.subscriptionUrl(cfg);
-    this.calLastSync = cfg.lastSync > 0 ? this.fmtCalTime(cfg.lastSync) : '';
-  }
-
-  private async calPersist(enabled: boolean): Promise<void> {
-    const cfg: CalSyncConfig = CalSyncService.getConfig();
-    cfg.enabled = enabled;
-    cfg.owner = this.calOwner.trim();
-    cfg.repo = this.calRepo.trim();
-    cfg.token = this.calToken.trim();
-    if (cfg.pathId.length === 0) {
-      cfg.pathId = CalSyncService.newCandidatePathId();
-    }
-    await CalSyncService.saveConfig(cfg);
-    this.refreshCalState();
-  }
-
-  private async calToggle(on: boolean): Promise<void> {
-    await this.calPersist(on);
-    if (on && CalSyncService.ready(CalSyncService.getConfig())) {
-      this.calSyncNow();
-    }
-  }
-
-  private async calSave(): Promise<void> {
-    if (this.calOwner.trim().length === 0 || this.calRepo.trim().length === 0 ||
-      this.calToken.trim().length === 0) {
-      this.toast('请填写 Gitee 用户名、仓库名和私人令牌');
-      return;
-    }
-    await this.calPersist(this.calEnabled);
-    this.toast('已保存');
-    if (CalSyncService.ready(CalSyncService.getConfig())) {
-      this.calSyncNow();
-    }
-  }
-
-  private calCopyUrl(): void {
-    if (this.calUrl.length === 0) {
-      this.toast('尚未生成订阅链接');
-      return;
-    }
-    const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.calUrl);
-    pasteboard.getSystemPasteboard().setData(data);
-    this.toast('订阅链接已复制，去 iPhone 日历 → 账户 → 添加订阅日历粘贴');
-  }
-
-  private async calSyncNow(): Promise<void> {
-    if (this.calBusy) {
-      return;
-    }
-    this.calBusy = true;
-    try {
-      await CalSyncService.syncNow();
-      this.refreshCalState();
-      this.toast('日历已同步到 Gitee');
-    } catch (err) {
-      this.toast((err as Error).message);
-    } finally {
-      this.calBusy = false;
-    }
-  }
-
-  /** 自动同步：60s 节流，失败静默 */
-  private calAutoSync(): void {
-    if (!CalSyncService.ready(CalSyncService.getConfig()) || this.calBusy) {
-      return;
-    }
-    const now: number = Date.now();
-    if (now - this.calSyncGuard < 60000) {
-      return;
-    }
-    this.calSyncGuard = now;
-    CalSyncService.syncNow().catch(() => {
-    });
   }
 
   /* ==================== 本机日历（系统日历） ==================== */
@@ -467,7 +449,6 @@ struct Index {
     if (this.autoBackup && this.ctx !== undefined) {
       BackupService.autoBackup(this.ctx);
     }
-    this.calAutoSync();
     this.localCalAutoSync();
   }
 
@@ -688,6 +669,139 @@ struct Index {
     return $r('app.color.q4_dot');
   }
 
+  /** 通用玻璃底色：取任意色值的 RGB + 固定 20% 不透明度，配合 BlurStyle.Thin 形成毛玻璃。 */
+  private tintedGlass(color: Resource, alphaOverride: number = -1): string {
+    let argb: number = 0xFF8A8D93;
+    if (this.ctx !== undefined) {
+      try {
+        argb = this.ctx.resourceManager.getColorSync(color);
+      } catch (err) {
+        argb = 0xFF8A8D93;
+      }
+    }
+    const r: number = (argb >> 16) & 0xFF;
+    const g: number = (argb >> 8) & 0xFF;
+    const b: number = argb & 0xFF;
+    let alpha: number = alphaOverride >= 0 ? alphaOverride : GLASS_ALPHA;
+    if (alpha < 10) {
+      alpha = 10;
+    }
+    if (alpha > 90) {
+      alpha = 90;
+    }
+    const aHex: string = this.hex2(Math.round(alpha * 255 / 100));
+    return `#${aHex}${this.hex2(r)}${this.hex2(g)}${this.hex2(b)}`;
+  }
+
+  /** 四象限玻璃底色：象限实色 + 统一透明度 */
+  private quadrantGlass(quadrant: number, alphaOverride: number = -1): string {
+    return this.tintedGlass(this.quadrantDot(quadrant), alphaOverride);
+  }
+
+  /** 强调色 / 危险色按钮的同款玻璃底色 */
+  private accentGlass(): string {
+    return this.tintedGlass($r('app.color.accent'));
+  }
+
+  /** 当前是否浅色外观：自定义背景图按亮度判断，否则按用户设置/系统设置 */
+  private isLightAppearance(): boolean {
+    if (this.settings.bgCustomPath.length > 0) {
+      return !this.bgImageDark;
+    }
+    if (this.settings.colorMode === MODE_LIGHT) {
+      return true;
+    }
+    if (this.settings.colorMode === MODE_DARK) {
+      return false;
+    }
+    let mode: number = this.appearanceColorMode;
+    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET && this.ctx !== undefined &&
+      this.ctx.config.colorMode !== undefined) {
+      mode = this.ctx.config.colorMode;
+    }
+    return mode !== ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  }
+
+  /** 选中态底色：浅色外观用深灰实色；深色外观保持原有强调色玻璃 */
+  private accentSelectedGlass(): string {
+    if (this.isLightAppearance()) {
+      return '#FF4A4A4A';
+    }
+    return this.tintedGlass($r('app.color.accent'), 45);
+  }
+
+  private quadrantSelectedGlass(quadrant: number): string {
+    if (this.isLightAppearance()) {
+      return '#FF4A4A4A';
+    }
+    return this.tintedGlass(this.quadrantDot(quadrant), 45);
+  }
+
+  /** 选中态前景：浅色外观深灰底配白字；深色外观保持原有前景 */
+  private selectedTextColor(): Resource {
+    return this.isLightAppearance() ? $r('app.color.on_accent') : $r('app.color.fg');
+  }
+
+  /** 非选中选项底色：浅色外观无颜色；深色外观沿用玻璃 */
+  private idleChipBg(): string {
+    return this.isLightAppearance() ? '#00000000' : '#33FFFFFF';
+  }
+
+  /** 系统键盘外观：随系统深浅色实时变化，不受应用内外观/背景图亮度影响 */
+  private keyboardIsLight(): boolean {
+    let mode: number = this.appearanceColorMode;
+    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET && this.ctx !== undefined &&
+      this.ctx.config.colorMode !== undefined) {
+      mode = this.ctx.config.colorMode;
+    }
+    return mode !== ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  }
+
+  /** 外观模式实际生效档位：默认跟随系统时按系统深浅色映射到浅色/深色按钮 */
+  private effectiveColorMode(): number {
+    if (this.settings.colorMode !== MODE_SYSTEM) {
+      return this.settings.colorMode;
+    }
+    return this.keyboardIsLight() ? MODE_LIGHT : MODE_DARK;
+  }
+
+  /** 新建待办弹层面板：与键盘底板同色（实测浅#E3E4E6/深#242424），实色无模糊 */
+  private keyboardPanelColor(): string {
+    return this.keyboardIsLight() ? '#FFE3E4E6' : '#FF242424';
+  }
+
+  /** 输入框/键帽底色：与键盘按键同色（实测浅#FFFFFF/深#666666） */
+  private keyboardInputColor(): string {
+    return this.keyboardIsLight() ? '#FFFFFFFF' : '#FF666666';
+  }
+
+  private keyboardTextColor(): string {
+    return this.keyboardIsLight() ? '#FF1A1A1C' : '#FFECECEC';
+  }
+
+  private keyboardHintColor(): string {
+    return this.keyboardIsLight() ? '#FF8A8A90' : '#FF9A9AA0';
+  }
+
+  /** 未选按钮与键盘键帽同色（实测浅#FFFFFF/深#666666）；选中态单独处理 */
+  private keyboardIdleColor(): string {
+    return this.keyboardIsLight() ? '#FFFFFFFF' : '#FF666666';
+  }
+
+  private keyboardSelectedColor(): string {
+    return this.keyboardIsLight() ? '#FF4A4A4A' : '#FF3D9BFF';
+  }
+
+  private dangerGlass(): string {
+    return this.tintedGlass($r('app.color.danger'));
+  }
+
+  /** 字节转两位十六进制，用于拼 #AARRGGBB */
+  private hex2(value: number): string {
+    const h: string = Math.floor(value).toString(16);
+    return h.length === 1 ? '0' + h : h;
+  }
+
   /** 四象限短名（底部归类键用，避免长名在窄键中折行） */
   private quadrantShort(quadrant: number): string {
     if (quadrant === 1) {
@@ -706,26 +820,58 @@ struct Index {
    * C 式输入行：有字点象限键即归入该象限；无字点键只看该象限（再点取消）。
    * 回车走 addTask 到当前筛选象限，未筛选时默认 Q2。
    */
-  private async addToQuadrant(quadrant: number): Promise<void> {
+  private async addToQuadrant(quadrant: number): Promise<boolean> {
+    this.dockQuadrant = quadrant;
     const title: string = this.timelineInput.trim();
     if (title.length > 0) {
       try {
-        await TaskRepository.getInstance().insert(title, quadrant, 0, false);
+        const repo: TaskRepository = TaskRepository.getInstance();
+        if (this.dockEditId > 0) {
+          await repo.updateFields(this.dockEditId, title, quadrant, this.dockDue, this.dockEditImportant);
+          this.toast('已保存修改');
+        } else {
+          await repo.insert(title, quadrant, this.dockDue, false);
+          this.toast('已归入「' + this.quadrantShort(quadrant) + '」');
+        }
         this.timelineInput = '';
+        this.dockDue = 0;
         await this.afterChange();
-        this.toast('已归入「' + this.quadrantShort(quadrant) + '」');
+        return true;
       } catch (err) {
-        this.toast('添加失败：' + (err as Error).message);
+        this.toast((this.dockEditId > 0 ? '保存失败：' : '添加失败：') + (err as Error).message);
+        return false;
       }
-      return;
     }
     this.timelineFilter = this.timelineFilter === quadrant ? 0 : quadrant;
+    this.dockQuadrant = this.timelineFilter;
     this.toast(this.timelineFilter === 0 ? '显示全部象限' : '只看「' + this.quadrantShort(quadrant) + '」');
+    return false;
   }
 
+  /** 回车提交：修改态沿用原象限，新建态走当前筛选象限或默认 Q2 */
   private async commitTimelineInput(): Promise<void> {
-    const target: number = this.timelineFilter !== 0 ? this.timelineFilter : 2;
-    await this.addToQuadrant(target);
+    const target: number = this.dockEditId > 0
+      ? this.dockQuadrant
+      : (this.timelineFilter !== 0 ? this.timelineFilter : 2);
+    const ok: boolean = await this.addToQuadrant(target);
+    if (ok) {
+      this.closeDock();
+    }
+  }
+
+  /** 收起输入行：清空草稿与编辑态、失焦收键盘 */
+  private closeDock(): void {
+    this.showDock = false;
+    this.timelineInput = '';
+    this.dockDue = 0;
+    this.dockQuadrant = 0;
+    this.dockEditId = 0;
+    this.dockEditImportant = false;
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'clearFocus failed: %{public}s', (err as Error).message);
+    }
   }
 
   private inputOf(quadrant: number): string {
@@ -807,6 +953,15 @@ struct Index {
     }
   }
 
+  /** 实际生效的外观：自定义背景图按亮度自动切换（暗图浅字、亮图黑字），否则用用户设置 */
+  private applyEffectiveColorMode(): void {
+    if (this.settings.bgCustomPath.length > 0) {
+      this.applyColorMode(this.bgImageDark ? MODE_DARK : MODE_LIGHT);
+      return;
+    }
+    this.applyColorMode(this.settings.colorMode);
+  }
+
   private async saveSettings(next: AppSettings, appearanceChanged: boolean): Promise<void> {
     const previous: AppSettings = this.settings;
     this.settings = next;
@@ -817,7 +972,7 @@ struct Index {
       return;
     }
     if (appearanceChanged) {
-      this.applyColorMode(next.colorMode);
+      this.applyEffectiveColorMode();
     }
     if (previous.sortMode !== next.sortMode) {
       await this.reload();
@@ -837,25 +992,254 @@ struct Index {
     this.saveSettings(next, true);
   }
 
-  private changeWidgetLines(key: number): void {
+  /** 自定义背景图解码结果：Image 直接渲染 PixelMap，规避沙盒绝对路径加载失败 */
+  @State bgPixelMap: image.PixelMap | undefined = undefined;
+  /** 背景图片偏高亮还是偏暗：暗图下自动切深色资源，让文字变浅 */
+  @State bgImageDark: boolean = false;
+
+  /** 页面背景纯色令牌（明暗双模式各自映射），不受背景图片影响 */
+  private pageBgSolid(): Resource {
+    if (this.settings.bgMode === 1) {
+      return $r('app.color.bg_warm');
+    }
+    if (this.settings.bgMode === 2) {
+      return $r('app.color.bg_cool');
+    }
+    if (this.settings.bgMode === 3) {
+      return $r('app.color.bg_mint');
+    }
+    return $r('app.color.bg');
+  }
+
+  /** 页面背景色：选了背景图片时透明，让根容器上的图片透出；否则用默认背景色 */
+  private pageBgColor(): Resource {
+    if (this.settings.bgCustomPath.length > 0 || this.settings.bgImage > 0) {
+      return $r('app.color.transparent');
+    }
+    return this.pageBgSolid();
+  }
+
+  private changeBgMode(key: number): void {
     const next: AppSettings = this.settings.copy();
-    next.widgetLines = key;
+    next.bgMode = key;
     this.saveSettings(next, false);
   }
 
-  /** 字号档位标签：跟随系统时同时显示系统当前比例 */
-  private fontModeLabel(): string {
-    if (this.settings.fontMode === FONT_FOLLOW) {
-      return `跟随系统 ${this.systemFontScale.toFixed(2)}×`;
+  /**
+   * 背景图片：用户自选图片优先，其次内置底纹，最后透明占位。
+   * 自定义图片是应用沙盒内的绝对路径，重启后仍可读取。
+   */
+  /** 抽样背景图平均亮度：暗图（含透明像素按 alpha 加权）返回 true */
+  private async detectBgImageDark(source: image.ImageSource): Promise<boolean> {
+    try {
+      const opts: image.DecodingOptions = {
+        desiredSize: { width: 16, height: 16 },
+        desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+      };
+      const sample: image.PixelMap = await source.createPixelMap(opts);
+      const info: image.ImageInfo = await sample.getImageInfo();
+      const width: number = info.size.width;
+      const height: number = info.size.height;
+      if (width <= 0 || height <= 0) {
+        await sample.release();
+        return false;
+      }
+      const buffer: ArrayBuffer = new ArrayBuffer(width * height * 4);
+      await sample.readPixelsToBuffer(buffer);
+      const bytes: Uint8Array = new Uint8Array(buffer);
+      let weighted: number = 0;
+      let alphaSum: number = 0;
+      for (let i: number = 0; i < bytes.length; i += 4) {
+        const alpha: number = bytes[i + 3] / 255;
+        const lum: number = 0.2126 * bytes[i] + 0.7152 * bytes[i + 1] + 0.0722 * bytes[i + 2];
+        weighted += lum * alpha;
+        alphaSum += alpha;
+      }
+      await sample.release();
+      if (alphaSum <= 0) {
+        return false;
+      }
+      return (weighted / alphaSum) < 105;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'detectBgImageDark failed: %{public}s', (err as Error).message);
+      return false;
     }
-    return `自定义 ${fontRatioOf(this.settings.fontMode).toFixed(2)}×`;
   }
 
-  /** 打开设置页：顺带刷新系统字体比例，避免后台改过系统字号后显示过期 */
-  private openSettings(): void {
-    if (this.ctx !== undefined) {
-      this.systemFontScale = FontScaleService.systemScale(this.ctx);
+  /** 从沙盒路径解码自定义背景为 PixelMap；失败时退回内置底纹或纯色 */
+  private async loadCustomBg(): Promise<void> {
+    this.bgPixelMap = undefined;
+    this.bgImageDark = false;
+    const path: string = this.settings.bgCustomPath;
+    if (path.length === 0 || !fs.accessSync(path)) {
+      this.applyEffectiveColorMode();
+      return;
     }
+    let file: fs.File | undefined = undefined;
+    try {
+      file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const source: image.ImageSource = image.createImageSource(file.fd);
+      this.bgPixelMap = await source.createPixelMap();
+      this.bgImageDark = await this.detectBgImageDark(source);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'loadCustomBg failed: %{public}s', (err as Error).message);
+    } finally {
+      if (file !== undefined) {
+        fs.closeSync(file.fd);
+      }
+      this.applyEffectiveColorMode();
+    }
+  }
+
+  private hasPageBgImage(): boolean {
+    return this.settings.bgCustomPath.length > 0 || this.settings.bgImage > 0;
+  }
+
+  private pageBgImage(): ResourceStr {
+    if (this.settings.bgCustomPath.length > 0) {
+      return this.settings.bgCustomPath;
+    }
+    if (this.settings.bgImage === 1) {
+      return $r('app.media.bg_paper');
+    }
+    if (this.settings.bgImage === 2) {
+      return $r('app.media.bg_grid');
+    }
+    if (this.settings.bgImage === 3) {
+      return $r('app.media.bg_wave');
+    }
+    if (this.settings.bgImage === 4) {
+      return $r('app.media.bg_dots');
+    }
+    if (this.settings.bgImage === 5) {
+      return $r('app.media.bg_diagonal');
+    }
+    if (this.settings.bgImage === 6) {
+      return $r('app.media.bg_check');
+    }
+    if (this.settings.bgImage === 7) {
+      return $r('app.media.bg_cloud');
+    }
+    if (this.settings.bgImage === 8) {
+      return $r('app.media.bg_ripple');
+    }
+    return $r('app.media.bg_none');
+  }
+
+  private changeBgImage(key: number): void {
+    const next: AppSettings = this.settings.copy();
+    next.bgImage = key;
+    next.bgCustomPath = '';
+    this.bgPixelMap = undefined;
+    this.bgImageDark = false;
+    this.saveSettings(next, false);
+    this.applyEffectiveColorMode();
+  }
+
+  /** 主选项「系统内置底纹」：回到内置底纹（保留上次选中的底纹） */
+  private useBuiltinBg(): void {
+    const next: AppSettings = this.settings.copy();
+    next.bgCustomPath = '';
+    next.bgImage = next.bgImage > 0 ? next.bgImage : BG_IMAGE_OPTIONS[1].key;
+    this.bgPixelMap = undefined;
+    this.bgImageDark = false;
+    this.saveSettings(next, true);
+  }
+
+  /** 主选项「跟随系统自动调整」开关：开启回到跟随系统，关闭保持当前外观并固定 */
+  private toggleFollowSystem(isOn: boolean): void {
+    const next: AppSettings = this.settings.copy();
+    next.colorMode = isOn ? MODE_SYSTEM : this.effectiveColorMode();
+    this.saveSettings(next, true);
+  }
+
+  /** 从系统相册选择一张图片作为页面背景：按官方示例用 fd 读取并复制到应用沙盒 */
+  private async pickBgImage(): Promise<void> {
+    if (this.ctx === undefined) {
+      this.toast('页面尚未就绪，请稍后再试');
+      return;
+    }
+    try {
+      const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 1;
+      const photoPicker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
+      const result: photoAccessHelper.PhotoSelectResult = await photoPicker.select(options);
+      if (result.photoUris.length === 0) {
+        return;
+      }
+      const uri: string = result.photoUris[0];
+      const srcFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      let destFile: fs.File | undefined = undefined;
+      try {
+        const size: number = fs.statSync(srcFile.fd).size;
+        if (size === 0) {
+          this.toast('图片内容为空，请重新选择');
+          return;
+        }
+        if (size > 12 * 1024 * 1024) {
+          this.toast('图片过大，请选择 12MB 以内的图片');
+          return;
+        }
+        const dir: string = `${this.ctx.filesDir}/background`;
+        if (!fs.accessSync(dir)) {
+          fs.mkdirSync(dir, true);
+        }
+        // 相册 URI 常不带扩展名，统一用 .jpg 文件名；图片组件按内容解码，不受后缀影响。
+        const target: string = `${dir}/custom.jpg`;
+        destFile = fs.openSync(target,
+          fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        fs.copyFileSync(srcFile.fd, destFile.fd);
+        if (fs.statSync(destFile.fd).size === 0) {
+          throw new Error('图片写入后为空');
+        }
+        const next: AppSettings = this.settings.copy();
+        next.bgCustomPath = target;
+        await this.saveSettings(next, false);
+        await this.loadCustomBg();
+        this.toast(this.bgPixelMap === undefined ? '图片已保存，但解码失败' : '背景图片已更换');
+      } finally {
+        if (destFile !== undefined) {
+          fs.closeSync(destFile.fd);
+        }
+        fs.closeSync(srcFile.fd);
+      }
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, 'pickBgImage failed: %{public}s', (err as Error).message);
+      this.toast('更换背景图片失败：' + (err as Error).message);
+    }
+  }
+
+  /** 恢复背景图片为「无」，回到默认纯色背景 */
+  private clearBgImage(): void {
+    const next: AppSettings = this.settings.copy();
+    next.bgCustomPath = '';
+    next.bgImage = 0;
+    this.bgPixelMap = undefined;
+    this.bgImageDark = false;
+    this.saveSettings(next, false);
+    this.applyEffectiveColorMode();
+  }
+
+  private changeDefaultQuadrant(key: number): void {
+    const next: AppSettings = this.settings.copy();
+    next.defaultQuadrant = key;
+    this.saveSettings(next, false);
+  }
+
+  private toggleHanded(on: boolean): void {
+    this.handedEnabled = on;
+    if (!on) {
+      this.navLeft = false;
+    }
+    const next: AppSettings = this.settings.copy();
+    next.handedEnabled = on;
+    this.saveSettings(next, false);
+  }
+
+  /** 打开设置页 */
+  private openSettings(): void {
+    this.settingsGroup = -1;
     this.showSettings = true;
     this.navTab = 3;
   }
@@ -868,12 +1252,27 @@ struct Index {
     }
   }
 
-  /** 同意协议：记录接受事实与协议版本，之后不再弹出 */
+  /** 一级分类名（-1 时为「设置」） */
+  private settingsGroupTitle(): string {
+    if (this.settingsGroup === 0) {
+      return '通用';
+    }
+    if (this.settingsGroup === 1) {
+      return '偏好';
+    }
+    if (this.settingsGroup === 2) {
+      return '同步';
+    }
+    if (this.settingsGroup === 3) {
+      return '关于';
+    }
+    return '设置';
+  }
+
+  /** 同意首启协议与隐私说明：仅记录一次接受事实，后续启动不再弹出 */
   private acceptAgreement(): void {
     this.agreed = true;
     PrefStore.put(KEY_AGREE_ACCEPTED, true).catch(() => {
-    });
-    PrefStore.put(KEY_AGREE_VERSION, AGREEMENT_VERSION).catch(() => {
     });
   }
 
@@ -883,15 +1282,6 @@ struct Index {
       this.ctx.terminateSelf().catch(() => {
       });
     }
-  }
-
-  private changeFontMode(key: number): void {
-    const next: AppSettings = this.settings.copy();
-    next.fontMode = key;
-    if (this.ctx !== undefined) {
-      FontScaleService.applyNow(this.ctx, key);
-    }
-    this.saveSettings(next, false);
   }
 
   private confirmClearAll(): void {
@@ -948,6 +1338,33 @@ struct Index {
     } catch (err) {
       this.toast('更新失败：' + (err as Error).message);
     }
+  }
+
+  /** 打开日期选择弹窗：无排期时从今天开始滑，已有日期时从该日期开始。
+   *  forDock=true 表示由底部新建输入行调用，结果写回 dockDue；否则写回全屏编辑页 draftDue。 */
+  private openDatePicker(forDock: boolean = false): void {
+    this.datePickerForDock = forDock;
+    const base: number = forDock ? this.dockDue : this.draftDue;
+    this.pickedDate = base > 0 ? new Date(base) : new Date();
+    this.showDatePicker = true;
+  }
+
+  /** 从时间线胶囊打开输入行编辑态：与新建共用同一套键盘上方界面 */
+  private openDockEditor(item: TaskItem): void {
+    this.dockEditId = item.id;
+    this.dockEditImportant = item.important;
+    this.timelineInput = item.title;
+    this.dockDue = item.dueAt;
+    this.dockQuadrant = item.quadrant;
+    this.navTab = 0;
+    this.showDock = true;
+    setTimeout(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus('dockTitleInput');
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'requestFocus failed: %{public}s', (err as Error).message);
+      }
+    }, 60);
   }
 
   private openEditor(item?: TaskItem): void {
@@ -1242,67 +1659,27 @@ struct Index {
   /* ==================== 视图 ==================== */
 
   /**
-   * 首页头部：鸿蒙沉浸光感 Hero。
-   * 渐变品牌底 + 系统模糊材质 + 规范字阶（标题 22fp / 正文 16fp / 辅助 12fp）。
-   * 保留原「名言 + 已完成」同行信息，完成入口移到右上角胶囊保持可达。
+   * v3 时间轴页头：仅「时间轴」标题 + 每日一言，统计胶囊已按要求移除。
    */
   @Builder
   Header() {
     Column() {
-      Row() {
-        Column() {
-          Text('象限待办')
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.on_hero'))
-          Text(this.heroDateLine())
-            .fontSize(12)
-            .fontColor($r('app.color.on_hero'))
-            .opacity(0.82)
-            .margin({ top: 4 })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-
-        // 完成入口：半透明玻璃胶囊，保持明暗底可读
-        Row({ space: 4 }) {
-          Text('已完成')
-            .fontSize(12)
-            .fontColor($r('app.color.on_hero'))
-          Text(this.completedToday.toString())
-            .fontSize(12)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.on_hero'))
-        }
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .backgroundColor($r('app.color.glass'))
-        .backgroundBlurStyle(BlurStyle.Thin)
-        .borderRadius(18)
-        .onClick(() => {
-          this.openDone();
-        })
-      }
-      .width('100%')
+      Text('时间轴')
+        .fontSize(22)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.fg'))
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 10, bottom: 4 })
 
       Text(this.quoteLine())
-        .fontSize(12)
-        .fontColor($r('app.color.on_hero'))
-        .opacity(0.86)
+        .fontSize(11)
+        .fontColor($r('app.color.muted'))
+        .width('100%')
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-        .margin({ top: 16 })
+        .padding({ left: 16, right: 16, bottom: 8 })
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 20, bottom: 20 })
-    .linearGradient({
-      angle: 135,
-      colors: [[$r('app.color.hero_start'), 0], [$r('app.color.hero_end'), 1]]
-    })
-    .backgroundBlurStyle(BlurStyle.Thin)
-    .borderRadius(20)
-    .shadow({ radius: 16, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
-    .margin({ left: 16, right: 16, top: 12, bottom: 8 })
     .flexShrink(0)
   }
 
@@ -1318,19 +1695,17 @@ struct Index {
         .width('100%')
         .margin({ top: 8, bottom: 16 })
 
-        Row() {
+        Column() {
           Text('时间轴 · ' + (this.timelineFilter === 0
             ? '全部象限' : this.quadrantShort(this.timelineFilter)))
-            .fontSize(18)
+            .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.fg'))
-          Blank()
-          Text('待办 ' + this.timelineTasks().length)
-            .fontSize(12)
-            .fontColor($r('app.color.muted'))
         }
         .width('100%')
-        .margin({ bottom: 16 })
+        .alignItems(HorizontalAlign.Start)
+        // 上宽下窄，接近黄金比例（24:15≈1.6）
+        .margin({ top: 24, bottom: 15 })
 
         if (this.timelineTasks().length === 0) {
           Column() {
@@ -1348,7 +1723,11 @@ struct Index {
               ListItem() {
                 Row() {
                   this.TimelineTick(item)
-                  this.TimelineCapsule(item)
+                  Row() {
+                    this.TimelineCapsule(item)
+                  }
+                  .layoutWeight(1)
+                  .align(Alignment.Start)
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
@@ -1394,7 +1773,8 @@ struct Index {
     .layoutWeight(1)
     .height(64)
     .padding({ left: 6, right: 6, top: 8, bottom: 8 })
-    .backgroundColor(this.quadBg(meta.key))
+    .backgroundColor(this.quadrantGlass(meta.key))
+    .backgroundBlurStyle(BlurStyle.Thin)
     .border({
       width: this.timelineFilter === meta.key ? 2 : 0,
       color: this.quadrantDot(meta.key)
@@ -1417,7 +1797,6 @@ struct Index {
         .height(20)
         .textAlign(TextAlign.Center)
         .offset({ x: this.isFirstTick(item) ? 0 : this.tickMonthOffset(), y: 0 })
-        .backgroundColor($r('app.color.bg'))
 
       // 日期 + 竖线：宽度统一取第一行月份宽度 → 中心线固定，不随各行月份字数变化
       Column() {
@@ -1427,7 +1806,6 @@ struct Index {
           .width('100%')
           .height(20)
           .textAlign(TextAlign.Center)
-          .backgroundColor($r('app.color.bg'))
         Column()
           .width(1)
           .layoutWeight(1)
@@ -1442,10 +1820,10 @@ struct Index {
     .alignItems(HorizontalAlign.Start)
   }
 
-  /** 时间轴上的一根胶囊：长度由截止日距离决定 */
+  /** 时间轴胶囊：文本区与完成按钮分列，宽度随标题自适应且不超过左右等边距 */
   @Builder
   TimelineCapsule(item: TaskItem) {
-    Row() {
+    Row({ space: 8 }) {
       Stack() {
         if (DateUtil.isOverdue(item.dueAt)) {
           Text('!')
@@ -1459,48 +1837,58 @@ struct Index {
       .borderRadius(9)
       .backgroundColor(DateUtil.isOverdue(item.dueAt)
         ? $r('app.color.danger') : this.quadrantDot(item.quadrant))
-      .margin({ right: 6 })
+      .flexShrink(0)
 
-      Column() {
+      Column({ space: 2 }) {
         Text(item.title)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.fg'))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-        Text('Q' + item.quadrant + ' · ' +
+          .constraintSize({ maxWidth: 240 })
+          .flexShrink(1)
+        Text(this.quadrantShort(item.quadrant) + ' · ' +
           (item.dueAt > 0 ? DateUtil.dueLabel(item.dueAt) : '未排期'))
-          .fontSize(12)
+          .fontSize(10)
           .fontColor(this.quadrantDot(item.quadrant))
-          .margin({ top: 2 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 240 })
+          .flexShrink(1)
       }
-      .layoutWeight(1)
+      .constraintSize({ maxWidth: 240 })
       .alignItems(HorizontalAlign.Start)
+      .flexShrink(1)
+      .clip(true)
+      .padding({ right: 4 })
 
       Button() {
-        Text('完成')
-          .fontSize(12)
-          .fontColor($r('app.color.muted'))
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(18)
+          .fontColor([this.selectedTextColor()])
       }
-      .width(48)
+      .width(40)
       .height(40)
       .borderRadius(20)
-      .backgroundColor($r('app.color.transparent'))
-      .border({ width: 1, color: $r('app.color.border') })
+      .backgroundColor(this.accentSelectedGlass())
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .margin({ left: 8 })
+      .flexShrink(0)
       .onClick(() => {
         this.toggle(item);
       })
     }
-    .width(this.capsuleLen(item.dueAt))
+    .width('auto')
+    .constraintSize({ maxWidth: '100%' })
     .height(72)
-    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-    .backgroundColor(this.quadBg(item.quadrant))
+    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+    .backgroundColor(this.quadrantGlass(item.quadrant))
     .backgroundBlurStyle(BlurStyle.Thin)
-    .borderRadius(20)
-    .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
+    .borderRadius(36)
+    .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
     .onClick(() => {
-      this.openEditor(item);
+      this.openDockEditor(item);
     })
   }
 
@@ -1508,102 +1896,177 @@ struct Index {
   @Builder
   TimelineDock() {
     Column() {
-      Row({ space: 8 }) {
+      // 输入框占满整行、左右边距相等；关闭按钮叠加在输入框右端内部
+      Stack({ alignContent: Alignment.End }) {
         QuickInput({
           text: $timelineInput,
-          placeholder: '记下要做的事，回车归位…',
+          placeholder: this.dockEditId > 0 ? '修改待办，回车保存…' : '记下要做的事，回车归位…',
           boxHeight: 40,
           fontSize: 14,
-          boxBg: $r('app.color.bg'),
+          boxBg: this.keyboardInputColor(),
+          blurEnabled: false,
+          textColor: this.keyboardTextColor(),
+          hintColor: this.keyboardHintColor(),
+          inputId: 'dockTitleInput',
+          suffixSpace: 28,
           onCommit: () => {
             this.commitTimelineInput();
           }
         })
-        .layoutWeight(1)
+        .width('100%')
 
-        Text('归类')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.accent'))
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .borderRadius(10)
-          .onClick(() => {
-            if (this.timelineInput.trim().length > 0) {
-              this.commitTimelineInput();
-            } else {
-              this.toast('点下方象限键，只看这一类');
-            }
-          })
+        Row() {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([this.keyboardHintColor()])
+        }
+        .height(40)
+        .padding({ left: 12, right: 12 })
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.closeDock();
+        })
       }
       .width('100%')
 
+      // 四个象限键与时间键同处一行；时间键固定文案「时间」，选中日期后再以小字提示
       Row({ space: 6 }) {
         ForEach(QUADRANTS, (meta: QuadrantMeta) => {
-          Row() {
-            Row()
-              .width(6)
-              .height(6)
-              .borderRadius(3)
-              .backgroundColor(this.quadrantDot(meta.key))
-              .margin({ right: 4 })
-            Text(this.quadrantShort(meta.key))
-              .fontSize(12)
-              .fontColor(this.quadrantDot(meta.key))
+          Text(this.quadrantShort(meta.key))
+            .fontSize(11)
+            .fontWeight(this.dockQuadrant === meta.key ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.dockQuadrant === meta.key
+              ? $r('app.color.on_accent') : this.keyboardTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+            .height(40)
+            .borderRadius(20)
+            .backgroundColor(this.dockQuadrant === meta.key
+              ? this.quadrantDot(meta.key) : this.keyboardIdleColor())
+            .onClick(() => {
+              this.addToQuadrant(meta.key);
+            })
+        }, (meta: QuadrantMeta) => `qkey-${meta.key}`)
+
+        Column({ space: 0 }) {
+          Text('时间')
+            .fontSize(11)
+            .fontWeight(this.dockDue === 0 ? FontWeight.Normal : FontWeight.Medium)
+            .fontColor(this.dockDue !== 0 ? $r('app.color.on_accent') : this.keyboardTextColor())
+            .maxLines(1)
+          if (this.dockDue !== 0) {
+            Text(DateUtil.dueLabel(this.dockDue))
+              .fontSize(9)
+              .fontColor($r('app.color.on_accent'))
+              .opacity(0.85)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
-          .layoutWeight(1)
-          .height(40)
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(10)
-          .border({ width: 1, color: this.quadrantDot(meta.key) })
-          .backgroundColor(this.timelineFilter === meta.key
-            ? this.quadBg(meta.key) : $r('app.color.transparent'))
-          .onClick(() => {
-            this.addToQuadrant(meta.key);
-          })
-        }, (meta: QuadrantMeta) => `qkey-${meta.key}`)
+        }
+        .layoutWeight(1)
+        .height(40)
+        .justifyContent(FlexAlign.Center)
+        .borderRadius(20)
+        .backgroundColor(this.dockDue !== 0 ? this.keyboardSelectedColor() : this.keyboardIdleColor())
+        .onClick(() => {
+          this.openDatePicker(true);
+        })
       }
       .width('100%')
       .margin({ top: 8 })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 10, bottom: this.keyboardVisible ? 0 : 12 })
-    .backgroundColor($r('app.color.glass'))
-    .backgroundBlurStyle(BlurStyle.Thin)
-    .border({ width: { top: 1 }, color: $r('app.color.border') })
+    .padding({ left: 16, right: 16, top: 14, bottom: 8 })
+    .backgroundColor(this.keyboardPanelColor())
+    .borderRadius({ topLeft: 24, topRight: 24 })
+    .shadow({ radius: 18, color: $r('app.color.shadow'), offsetX: 0, offsetY: -4 })
   }
 
-  /** 底部导航栏：今日 / 四象限 / 归类 / 设置（四个等宽 tab，图标 + 文字，无加号）
-   *  键盘弹起时隐藏：否则 RESIZE 会把导航栏顶到键盘上方，看起来跟着上弹并挡住输入区
-   *  视觉：半透明玻璃材质 + 系统模糊，选中态品牌蓝，符合鸿蒙沉浸光感范式 */
+  /** 底部导航栏：时间 / 象限 / 统计 / 设置 四页签胶囊 + 圆形加号同栏。
+   *  智感握姿决定加号在左或在右（左手→左，右手/未识别→右），四页签胶囊始终等宽铺满中间。 */
   @Builder
   BottomNav() {
     if (!this.keyboardVisible) {
-      Row() {
-        this.NavItem(0, '今日', $r('sys.symbol.clock'))
-        this.NavItem(1, '四象限', $r('sys.symbol.square_grid_2x2'))
-        this.NavItem(2, '归类', $r('sys.symbol.checkmark_circle'))
-        this.NavItem(3, '设置', $r('sys.symbol.gearshape'))
+      Row({ space: 8 }) {
+        if (this.handedEnabled && this.navLeft) {
+          this.NavPlus()
+          this.NavCapsule()
+        } else {
+          this.NavCapsule()
+          this.NavPlus()
+        }
       }
       .width('100%')
       .height(56)
-      .padding({ left: 8, right: 8 })
-      .backgroundColor($r('app.color.glass'))
-      .backgroundBlurStyle(BlurStyle.Thin)
-      .border({ width: { top: 1 }, color: $r('app.color.border') })
+      .padding({ left: 16, right: 16 })
+      .margin({ bottom: 6 })
       .flexShrink(0)
     }
+  }
+
+  /** 四页签胶囊：四个按钮等宽铺满 */
+  @Builder
+  NavCapsule() {
+    Row() {
+      this.NavItem(0, '时间线', $r('sys.symbol.clock'))
+      this.NavItem(1, '象限待办', $r('sys.symbol.square_grid_2x2'))
+      this.NavItem(2, '待办统计', $r('sys.symbol.checkmark_circle'))
+      this.NavItem(3, '设置', $r('sys.symbol.gearshape'))
+    }
+    .layoutWeight(1)
+    .height(56)
+    .padding({ left: 4, right: 4 })
+    .backgroundColor($r('app.color.glass'))
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(28)
+    .border({ width: 1, color: $r('app.color.border') })
+    .shadow({ radius: 18, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
+  }
+
+  /** 导航栏内正圆新增按钮：随握持手切换左右，Spring 位移动画；点击浮出键盘上方的输入行 */
+  @Builder
+  NavPlus() {
+    Column() {
+      SymbolGlyph($r('sys.symbol.plus'))
+        .fontSize(24)
+        .fontColor([$r('app.color.on_accent')])
+    }
+    .width(56)
+    .height(56)
+    .borderRadius(28)
+    .backgroundColor($r('app.color.accent'))
+    .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+    .justifyContent(FlexAlign.Center)
+    .animation({ duration: 300, curve: curves.springMotion() })
+    .onClick(() => {
+      // 任意页签都回到时间轴并浮出新建输入行（键盘上方），不进全屏编辑器
+      this.dockEditId = 0;
+      this.dockEditImportant = false;
+      this.timelineInput = '';
+      this.dockDue = 0;
+      this.dockQuadrant = 0;
+      this.navTab = 0;
+      this.showDock = true;
+      setTimeout(() => {
+        try {
+          this.getUIContext().getFocusController().requestFocus('dockTitleInput');
+        } catch (err) {
+          hilog.warn(DOMAIN, TAG, 'requestFocus failed: %{public}s', (err as Error).message);
+        }
+      }, 60);
+    })
   }
 
   @Builder
   NavItem(tab: number, label: string, icon: Resource) {
     Column({ space: 2 }) {
       SymbolGlyph(icon)
-        .fontSize(22)
+        .fontSize(20)
         .fontColor([this.navTab === tab ? $r('app.color.accent') : $r('app.color.muted')])
       Text(label)
-        .fontSize(12)
+        .fontSize(10)
         .fontWeight(this.navTab === tab ? FontWeight.Medium : FontWeight.Normal)
         .fontColor(this.navTab === tab ? $r('app.color.accent') : $r('app.color.muted'))
     }
@@ -1626,6 +2089,9 @@ struct Index {
       if (this.showDone) {
         this.showDone = false;
       }
+      if (this.showDock) {
+        this.closeDock();
+      }
       this.navTab = tab;
       if (tab === 3) {
         this.openSettings();
@@ -1634,148 +2100,133 @@ struct Index {
   }
 
   /**
-   * 四象限矩阵页：按「重要 / 紧急」两维把待办放进 2×2 矩阵。
-   * 每张卡片用象限语义色 + 光感材质 + 规范字阶，显示数量、判定提示与任务预览。
-   * 点卡片 = 在今日时间轴筛选该象限；点 + = 直接向该象限新增。
+   * v3 四象限页：与桌面 6×4 卡片（Widget6x4）同款。
+   * 页头 + 卡片顶栏（每日一言）+ 2×2 粉彩格 + 更新时间。
    */
   @Builder
   MatrixPage() {
     Column() {
-      // 页头
-      Column() {
-        Text('四象限')
-          .fontSize(30)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.fg'))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-        Text('先看重要，再看紧急 · 点击象限查看该区待办')
-          .fontSize(12)
-          .fontColor($r('app.color.muted'))
-          .width('100%')
-          .margin({ top: 4 })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 16, bottom: 12 })
-
-      // 2×2 矩阵：两行，每行两张等宽卡
-      Scroll() {
-        Column({ space: 12 }) {
-          Row({ space: 12 }) {
-            this.MatrixCard(QUADRANTS[0])
-            this.MatrixCard(QUADRANTS[1])
-          }
-          .width('100%')
-
-          Row({ space: 12 }) {
-            this.MatrixCard(QUADRANTS[2])
-            this.MatrixCard(QUADRANTS[3])
-          }
-          .width('100%')
-
-          // 判定尺入口
-          Row() {
-            Column() {
-              Text('四象限判定尺')
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.fg'))
-              Text('不确定放哪一格？用两问快速判定')
-                .fontSize(12)
-                .fontColor($r('app.color.muted'))
-                .margin({ top: 4 })
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-            SymbolGlyph($r('sys.symbol.chevron_down'))
-              .fontSize(16)
-              .fontColor([$r('app.color.muted')])
-              .rotate({ angle: -90 })
-          }
-          .width('100%')
-          .padding(16)
-          .backgroundColor($r('app.color.card'))
-          .backgroundBlurStyle(BlurStyle.Thin)
-          .borderRadius(16)
-          .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
-          .onClick(() => {
-            this.showRuler = true;
-          })
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16, bottom: 16 })
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-      .align(Alignment.Top)
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.bg'))
-  }
-
-  /** 矩阵单卡：象限语义色顶条 + 计数 + 提示 + 任务预览 */
-  @Builder
-  MatrixCard(meta: QuadrantMeta) {
-    Column() {
-      Row() {
-        Text('Q' + meta.key)
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.quadrantDot(meta.key))
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .backgroundColor(this.quadBg(meta.key))
-          .borderRadius(10)
-        Blank()
-        Text(this.tasksOf(meta.key).length.toString())
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.quadrantDot(meta.key))
-      }
-      .width('100%')
-
-      Text(meta.name)
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
+      // 页头：仅标题（副标题、待办/已完成统计已按要求移除）
+      Text('四象限')
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.fg'))
         .width('100%')
-        .margin({ top: 8 })
+        .padding({ left: 16, right: 16, top: 10, bottom: 6 })
 
-      Text(meta.hint)
-        .fontSize(12)
+      // 卡片顶栏：每日一言（已完成统计入口已按要求移除）
+      Text(this.quoteLine())
+        .fontSize(11)
         .fontColor($r('app.color.muted'))
         .width('100%')
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .margin({ top: 2 })
+        .padding({ left: 16, right: 16, bottom: 7 })
 
-      Column({ space: 6 }) {
-        ForEach(this.tasksOf(meta.key).slice(0, 2), (item: TaskItem) => {
-          Row() {
+      // 2×2 粉彩格：与桌面卡片 Cell 同款（全名 + 数量 / 任务行 / 空态）
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          this.MatrixCard(QUADRANTS[0])
+          this.MatrixCard(QUADRANTS[1])
+        }
+        .width('100%')
+        .layoutWeight(1)
+        Row({ space: 8 }) {
+          this.MatrixCard(QUADRANTS[2])
+          this.MatrixCard(QUADRANTS[3])
+        }
+        .width('100%')
+        .layoutWeight(1)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .padding({ left: 16, right: 16, bottom: 4 })
+
+      // 卡片底栏：更新时间（同桌面卡片底部）
+      Text(this.heroDateLine() + ' 更新')
+        .fontSize(9)
+        .fontColor($r('app.color.muted'))
+        .opacity(0.7)
+        .width('100%')
+        .textAlign(TextAlign.End)
+        .padding({ left: 16, right: 16, bottom: 8 })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .backgroundColor(this.pageBgColor())
+  }
+
+  /** v3 矩阵单格：与时间线胶囊同款玻璃磨砂 + 象限全名 + 数量 + 任务行 */
+  @Builder
+  MatrixCard(meta: QuadrantMeta) {
+    Column() {
+      Row() {
+        Text(meta.name)
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.fg'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text(this.tasksOf(meta.key).length.toString())
+          .fontSize(10)
+          .fontColor($r('app.color.muted'))
+          .margin({ left: 4 })
+      }
+      .width('100%')
+
+      Column({ space: 5 }) {
+        ForEach(this.tasksOf(meta.key).slice(0, 3), (item: TaskItem) => {
+          Row({ space: 5 }) {
+            Stack() {
+              if (DateUtil.isOverdue(item.dueAt) || item.important) {
+                Text('!')
+                  .fontSize(9)
+                  .fontWeight(FontWeight.Bolder)
+                  .fontColor(this.quadrantDot(meta.key))
+              }
+            }
+            .width(12)
+            .height(12)
+            .borderRadius(6)
+            .border({ width: 1.5, color: this.quadrantDot(meta.key) })
+            .onClick(() => {
+              this.toggle(item);
+            })
+
             Text(item.title)
-              .fontSize(12)
+              .fontSize(11)
               .fontColor($r('app.color.fg'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+              .onClick(() => {
+                this.openDockEditor(item);
+              })
+
+            if (item.dueAt > 0) {
+              Text(DateUtil.dueLabel(item.dueAt))
+                .fontSize(9)
+                .fontColor(DateUtil.isOverdue(item.dueAt)
+                  ? $r('app.color.danger') : $r('app.color.muted'))
+                .flexShrink(0)
+            }
           }
           .width('100%')
-        }, (item: TaskItem) => `mtx-${item.id}`)
+        }, (item: TaskItem) => `mtx-${item.id}-${item.updatedAt}`)
       }
       .width('100%')
-      .margin({ top: 10 })
-      .constraintSize({ minHeight: 32 })
+      .margin({ top: 6 })
+      .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
     }
     .layoutWeight(1)
-    .constraintSize({ minHeight: 168 })
-    .padding(16)
-    .backgroundColor($r('app.color.card'))
+    .constraintSize({ minHeight: 0 })
+    .padding(9)
+    .backgroundColor(this.quadrantGlass(meta.key))
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(16)
-    .border({ width: { top: 3 }, color: this.quadrantDot(meta.key) })
-    .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
+    .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
     .onClick(() => {
       this.timelineFilter = meta.key;
       this.navTab = 0;
@@ -1783,58 +2234,121 @@ struct Index {
   }
 
   /** 归类页：本周负载柱状图 + 象限筛选 + 本周待办列表（B 方案第 3 屏） */
+  /** 归类统计：负载粒度切换（日 / 周 / 月），沿用系统分段控件范式 */
+  @Builder
+  LoadSeg() {
+    Row({ space: 4 }) {
+      ForEach(['日', '周', '月'], (label: string, index: number) => {
+        Text(label)
+          .fontSize(12)
+          .fontColor(this.loadGran === index ? this.selectedTextColor() : $r('app.color.muted'))
+          .fontWeight(this.loadGran === index ? FontWeight.Medium : FontWeight.Normal)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 6, bottom: 6 })
+          .backgroundColor(this.loadGran === index ? this.accentSelectedGlass() : $r('app.color.transparent'))
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .borderRadius(8)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.loadGran = index;
+          })
+      }, (label: string, index: number) => `load-${label}-${index}`)
+    }
+    .width('100%')
+    .padding(3)
+    .backgroundColor($r('app.color.glass'))
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(10)
+    .margin({ top: 8 })
+  }
+
+  /** 归类页待办左滑操作：仅一个正圆形编辑按钮，打开键盘上方输入行 */
+  @Builder
+  WeekSwipeActions(item: TaskItem) {
+    Row() {
+      Button() {
+        Text('编辑')
+          .fontSize(11)
+          .fontColor(this.selectedTextColor())
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor(this.accentSelectedGlass())
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .onClick(() => {
+        this.openDockEditor(item);
+      })
+    }
+    .padding({ left: 6, right: 6 })
+  }
+
   @Builder
   WeekPage() {
     Column() {
       Row() {
-        Text('归类')
-          .fontSize(30)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.fg'))
-        Blank()
-        Text('本周 ' + this.weekTotal() + ' 件')
+        Column() {
+          Text('归类统计')
+            .fontSize(24)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.fg'))
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text(this.loadRangeText())
           .fontSize(12)
           .fontColor($r('app.color.muted'))
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .backgroundColor($r('app.color.card'))
+          .backgroundColor($r('app.color.glass'))
+          .backgroundBlurStyle(BlurStyle.Thin)
           .borderRadius(16)
       }
       .width('100%')
-      .padding({ top: 16, bottom: 4 })
+      .padding({ top: 12, bottom: 14 })
 
-      Row({ space: 6 }) {
-        ForEach(['一', '二', '三', '四', '五', '六', '日'], (d: string, i: number) => {
-          Column() {
-            Column()
-              .width(20)
-              .height(this.dayBarHeight(i))
-              .borderRadius(10)
-              .backgroundColor(this.isTodayColumn(i)
-                ? $r('app.color.accent') : $r('app.color.accent_soft'))
-            Column({ space: 2 }) {
-              Text(new Date(this.weekDay(i)).getDate().toString())
-                .fontSize(12)
-                .fontColor($r('app.color.fg'))
-              Text('周' + d)
-                .fontSize(12)
-                .fontColor(this.isTodayColumn(i)
+      // v3 负载卡片：标题 + 日/周/月分段 + 柱状图 + 标签
+      Column() {
+        Row() {
+          Text(this.loadGran === 0 ? '日负载' : (this.loadGran === 2 ? '月负载' : '周负载'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.fg'))
+        }
+        .width('100%')
+
+        this.LoadSeg()
+
+        Row({ space: 8 }) {
+          ForEach(this.loadLabels(), (label: string, i: number) => {
+            Column() {
+              Column()
+                .width(20)
+                .height(this.loadBarHeight(i))
+                .borderRadius(6)
+                .backgroundColor(this.isLoadPeak(i)
+                  ? $r('app.color.accent') : $r('app.color.accent_soft'))
+              Text(label)
+                .fontSize(9)
+                .fontColor(this.isLoadPeak(i)
                   ? $r('app.color.accent') : $r('app.color.muted'))
+                .margin({ top: 6 })
             }
-            .margin({ top: 6 })
-          }
-          .layoutWeight(1)
-          .height('100%')
-          // 每列等高 + 内容贴底：柱子按数据高矮往上长，下方星期/日期文字统一落在同一水平线
-          .justifyContent(FlexAlign.End)
-        }, (d: string, i: number) => `weekday-${i}`)
+            .layoutWeight(1)
+            .height('100%')
+            .justifyContent(FlexAlign.End)
+          }, (label: string, i: number) => `loadbar-${label}-${i}`)
+        }
+        .width('100%')
+        .height(110)
+        .margin({ top: 14 })
       }
       .width('100%')
-      .height(150)
-      .padding({ top: 14, bottom: 8 })
-      .margin({ top: 10, bottom: 6 })
+      .padding({ left: 12, right: 12, top: 14, bottom: 14 })
+      .margin({ bottom: 18 })
       .backgroundColor($r('app.color.glass'))
       .backgroundBlurStyle(BlurStyle.Thin)
-      .borderRadius(16)
+      .borderRadius(14)
       .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
 
       Text('按象限筛选')
@@ -1842,18 +2356,19 @@ struct Index {
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.fg'))
         .width('100%')
-        .margin({ top: 6, bottom: 4 })
+        .margin({ top: 8, bottom: 16 })
 
       Flex({ wrap: FlexWrap.Wrap }) {
         Text('全部')
           .fontSize(12)
           .fontColor(this.timelineFilter === 0
-            ? $r('app.color.on_accent') : $r('app.color.fg'))
+            ? this.selectedTextColor() : $r('app.color.fg'))
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor(this.timelineFilter === 0
-            ? $r('app.color.accent') : $r('app.color.bg'))
+            ? this.accentSelectedGlass() : this.idleChipBg())
+          .backgroundBlurStyle(BlurStyle.Thin)
           .borderRadius(12)
-          .margin({ right: 8, bottom: 8 })
+          .margin({ right: 8, bottom: 12 })
           .onClick(() => {
             this.timelineFilter = 0;
           })
@@ -1861,12 +2376,13 @@ struct Index {
           Text(this.quadrantShort(meta.key))
             .fontSize(12)
             .fontColor(this.timelineFilter === meta.key
-              ? $r('app.color.on_accent') : this.quadrantDot(meta.key))
+              ? this.selectedTextColor() : this.quadrantDot(meta.key))
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
             .backgroundColor(this.timelineFilter === meta.key
-              ? this.quadrantDot(meta.key) : this.quadBg(meta.key))
+              ? this.quadrantSelectedGlass(meta.key) : this.idleChipBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(12)
-            .margin({ right: 8, bottom: 8 })
+            .margin({ right: 8, bottom: 12 })
             .onClick(() => {
               this.timelineFilter = meta.key;
             })
@@ -1874,17 +2390,17 @@ struct Index {
       }
       .width('100%')
 
-      Scroll() {
-        Column({ space: 6 }) {
-          if (this.weekTasks().length === 0) {
-            Text('该范围本周暂无待办')
-              .fontSize(12)
-              .fontColor($r('app.color.muted'))
-              .width('100%')
-              .textAlign(TextAlign.Center)
-              .padding({ top: 24 })
-          } else {
-            ForEach(this.weekTasks(), (item: TaskItem) => {
+      if (this.weekTasks().length === 0) {
+        Text('该范围本周暂无待办')
+          .fontSize(12)
+          .fontColor($r('app.color.muted'))
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 24 })
+      } else {
+        List({ space: 10 }) {
+          ForEach(this.weekTasks(), (item: TaskItem) => {
+            ListItem() {
               Row({ space: 10 }) {
                 Column()
                   .width(4)
@@ -1910,21 +2426,25 @@ struct Index {
                 .alignItems(HorizontalAlign.Start)
               }
               .width('100%')
-              .padding({ top: 8, bottom: 8 })
-              .backgroundColor($r('app.color.card'))
+              .padding({ top: 11, bottom: 11 })
+              .backgroundColor($r('app.color.glass'))
+              .backgroundBlurStyle(BlurStyle.Thin)
               .borderRadius(12)
-              .onClick(() => {
-                this.openEditor(item);
-              })
-            }, (item: TaskItem) => `weektask-${item.id}-${item.updatedAt}`)
-          }
+            }
+            .swipeAction({
+              end: () => {
+                this.WeekSwipeActions(item);
+              }
+            })
+            .onClick(() => {
+              this.openDockEditor(item);
+            })
+          }, (item: TaskItem) => `weektask-${item.id}-${item.updatedAt}`)
         }
         .width('100%')
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
       }
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-      .align(Alignment.Top)
     }
     .width('100%')
     .layoutWeight(1)
@@ -1949,6 +2469,101 @@ struct Index {
 
   private isTodayColumn(i: number): boolean {
     return DateUtil.startOfDay(this.weekDay(i)) === DateUtil.todayStart();
+  }
+
+  /** 负载粒度标签：日=时段，周=星期，月=四周 */
+  private loadLabels(): string[] {
+    if (this.loadGran === 0) {
+      return ['早', '上午', '午', '下午', '晚', '夜'];
+    }
+    if (this.loadGran === 2) {
+      return ['第1周', '第2周', '第3周', '第4周'];
+    }
+    return ['一', '二', '三', '四', '五', '六', '日'];
+  }
+
+  /** 按当前粒度统计待办数（含已完成，按 dueAt 归档） */
+  private loadCounts(): number[] {
+    const counts: number[] = [];
+    if (this.loadGran === 0) {
+      const buckets: number[] = [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < this.allTasks.length; i++) {
+        const t: TaskItem = this.allTasks[i];
+        if (t.dueAt <= 0) {
+          continue;
+        }
+        const hour: number = new Date(t.dueAt).getHours();
+        let idx: number = 5;
+        if (hour < 6) {
+          idx = 0;
+        } else if (hour < 12) {
+          idx = 1;
+        } else if (hour < 14) {
+          idx = 2;
+        } else if (hour < 18) {
+          idx = 3;
+        } else if (hour < 22) {
+          idx = 4;
+        }
+        buckets[idx]++;
+      }
+      return buckets;
+    }
+    if (this.loadGran === 2) {
+      const weeks: number[] = [0, 0, 0, 0];
+      const now: Date = new Date();
+      const year: number = now.getFullYear();
+      const month: number = now.getMonth();
+      for (let i = 0; i < this.allTasks.length; i++) {
+        const t: TaskItem = this.allTasks[i];
+        if (t.dueAt <= 0) {
+          continue;
+        }
+        const d: Date = new Date(t.dueAt);
+        if (d.getFullYear() === year && d.getMonth() === month) {
+          const idx: number = Math.min(3, Math.floor((d.getDate() - 1) / 7));
+          weeks[idx]++;
+        }
+      }
+      return weeks;
+    }
+    for (let i = 0; i < 7; i++) {
+      counts[i] = this.weekDayCount(this.weekDay(i));
+    }
+    return counts;
+  }
+
+  private loadBarHeight(i: number): number {
+    const counts: number[] = this.loadCounts();
+    const n: number = i < counts.length ? counts[i] : 0;
+    let max: number = 1;
+    for (let k = 0; k < counts.length; k++) {
+      if (counts[k] > max) {
+        max = counts[k];
+      }
+    }
+    return 6 + Math.round(n / max * 60);
+  }
+
+  private isLoadPeak(i: number): boolean {
+    const counts: number[] = this.loadCounts();
+    let max: number = 0;
+    for (let k = 0; k < counts.length; k++) {
+      if (counts[k] > max) {
+        max = counts[k];
+      }
+    }
+    return max > 0 && i < counts.length && counts[i] === max;
+  }
+
+  private loadRangeText(): string {
+    const counts: number[] = this.loadCounts();
+    let total: number = 0;
+    for (let i = 0; i < counts.length; i++) {
+      total += counts[i];
+    }
+    const period: string = this.loadGran === 0 ? '今日' : (this.loadGran === 2 ? '本月' : '本周');
+    return period + ' ' + total + ' 件';
   }
 
   @Builder
@@ -2009,11 +2624,12 @@ struct Index {
     }
     .width('100%')
     .padding({ left: 7, right: 7, top: 6, bottom: 6 })
-    .backgroundColor($r('app.color.card'))
+    .backgroundColor($r('app.color.glass'))
+    .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(8)
     .border({ width: 0.5, color: $r('app.color.border') })
     .onClick(() => {
-      this.openEditor(item);
+      this.openDockEditor(item);
     })
     .gesture(
       LongPressGesture({ repeat: false })
@@ -2027,9 +2643,12 @@ struct Index {
   DueChip(label: string, offsetDays: number) {
     Text(label)
       .fontSize(12)
-      .fontColor(this.isDuePicked(offsetDays) ? $r('app.color.on_accent') : $r('app.color.fg'))
+      .fontColor(this.isDuePicked(offsetDays)
+        ? this.selectedTextColor() : $r('app.color.fg'))
       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-      .backgroundColor(this.isDuePicked(offsetDays) ? $r('app.color.accent') : $r('app.color.bg'))
+      .backgroundColor(this.isDuePicked(offsetDays)
+        ? this.accentSelectedGlass() : this.idleChipBg())
+      .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius(12)
       .margin({ right: 8, bottom: 8 })
       .onClick(() => {
@@ -2074,7 +2693,7 @@ struct Index {
           placeholder: '要做什么？',
           boxHeight: 44,
           fontSize: 15,
-          boxBg: $r('app.color.bg'),
+          boxBg: $r('app.color.glass'),
           topMargin: 12,
           onCommit: () => {
             this.saveDraft();
@@ -2092,9 +2711,12 @@ struct Index {
             ForEach(QUADRANTS, (meta: QuadrantMeta) => {
               Text(meta.name)
                 .fontSize(12)
-                .fontColor(this.draftQuadrant === meta.key ? $r('app.color.on_accent') : $r('app.color.fg'))
+                .fontColor(this.draftQuadrant === meta.key
+                  ? this.selectedTextColor() : $r('app.color.fg'))
                 .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .backgroundColor(this.draftQuadrant === meta.key ? $r('app.color.accent') : this.quadBg(meta.key))
+                .backgroundColor(this.draftQuadrant === meta.key
+                  ? this.quadrantSelectedGlass(meta.key) : this.idleChipBg())
+                .backgroundBlurStyle(BlurStyle.Thin)
                 .borderRadius(12)
                 .margin({ right: 8, top: 8 })
                 .onClick(() => {
@@ -2132,7 +2754,9 @@ struct Index {
             .fontSize(12)
             .fontColor($r('app.color.accent'))
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor($r('app.color.accent_soft'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: $r('app.color.border') })
             .borderRadius(12)
             .margin({ right: 8, bottom: 8 })
             .onClick(() => {
@@ -2174,7 +2798,8 @@ struct Index {
             }
             .layoutWeight(1)
             .constraintSize({ minHeight: 44 })
-            .backgroundColor($r('app.color.bg'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .onClick(() => {
               this.confirmDelete(this.editingId, this.draftTitle);
             })
@@ -2182,11 +2807,12 @@ struct Index {
           Button() {
             Text(this.editingId > 0 ? '保存' : '添加')
               .fontSize(14)
-              .fontColor($r('app.color.on_accent'))
+              .fontColor(this.selectedTextColor())
           }
           .layoutWeight(1)
           .constraintSize({ minHeight: 44 })
-          .backgroundColor($r('app.color.accent'))
+          .backgroundColor(this.accentSelectedGlass())
+          .backgroundBlurStyle(BlurStyle.Thin)
           .onClick(() => {
             this.saveDraft();
           })
@@ -2196,7 +2822,8 @@ struct Index {
       }
       .width('100%')
       .padding({ left: 18, right: 18, top: 18, bottom: 22 })
-      .backgroundColor($r('app.color.card'))
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius({ topLeft: 20, topRight: 20 })
       .constraintSize({ maxHeight: '92%' })
     }
@@ -2209,30 +2836,104 @@ struct Index {
    * B 方案屏幕 2「任务编辑」：顶栏 编辑/时间轴 + 右侧「编辑任务」，
    * 标题 / 象限 / 截止日 / 当前状态分组，底部保存 + 删除，底部两个 tab。
    */
+  /** 编辑 / 新建底部操作栏：与悬浮导航栏同构（56vp 胶囊 + 独立 56vp 正圆，无光感） */
+  @Builder
+  EditorActionBar() {
+    if (!this.keyboardVisible) {
+      Row({ space: 12 }) {
+        Row() {
+          if (this.editingId > 0) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.checkmark'))
+                .fontSize(20)
+                .fontColor([this.selectedTextColor()])
+              Text('保存变更')
+                .fontSize(10)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.selectedTextColor())
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .onClick(() => {
+              this.saveDraft();
+            })
+          } else {
+            Text('取消')
+              .fontSize(12)
+              .fontColor($r('app.color.muted'))
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .onClick(() => {
+                this.showEditor = false;
+              })
+          }
+        }
+        .layoutWeight(1)
+        .height(56)
+        .padding({ left: 4, right: 4 })
+        .backgroundColor(this.editingId > 0 ? this.accentSelectedGlass() : $r('app.color.glass'))
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .borderRadius(28)
+        .border({ width: 1, color: $r('app.color.border') })
+        .shadow({ radius: 18, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
+
+        Column({ space: 2 }) {
+          if (this.editingId > 0) {
+            SymbolGlyph($r('sys.symbol.ohos_trash'))
+              .fontSize(20)
+              .fontColor([$r('app.color.danger')])
+            Text('删除')
+              .fontSize(10)
+              .fontColor($r('app.color.danger'))
+              .onClick(() => {
+                this.confirmDelete(this.editingId, this.draftTitle);
+              })
+          } else {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(20)
+              .fontColor([this.selectedTextColor()])
+            Text('创建')
+              .fontSize(10)
+              .fontColor(this.selectedTextColor())
+              .onClick(() => {
+                this.saveDraft();
+              })
+          }
+        }
+        .width(56)
+        .height(56)
+        .borderRadius(28)
+        .backgroundColor(this.editingId > 0 ? this.dangerGlass() : this.accentSelectedGlass())
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .border({ width: this.editingId > 0 ? 1 : 0, color: $r('app.color.danger') })
+        .justifyContent(FlexAlign.Center)
+      }
+      .width('100%')
+      .height(56)
+      .padding({ left: 12, right: 12 })
+      .margin({ bottom: 6 })
+      .flexShrink(0)
+    }
+  }
+
   @Builder
   FullTaskEditor() {
     Column() {
-      // 顶栏：编辑 / 时间轴（胶囊 tab）+ 右侧「编辑任务」
+      // v3 页头：简洁单标题「编辑待办 / 新建待办」+ 关闭入口
       Row() {
-        Text('编辑')
-          .fontSize(14)
+        Text(this.editingId > 0 ? '编辑待办' : '新建待办')
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.accent'))
-          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-          .backgroundColor($r('app.color.accent_soft'))
-          .borderRadius(18)
-        Text('时间轴')
-          .fontSize(14)
-          .fontColor($r('app.color.muted'))
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .fontColor($r('app.color.fg'))
+        Blank()
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(18)
+          .fontColor([$r('app.color.muted')])
+          .padding(6)
           .onClick(() => {
             this.showEditor = false;
-            this.navTab = 0;
           })
-        Blank()
-        Text('编辑任务')
-          .fontSize(12)
-          .fontColor($r('app.color.muted'))
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 6, bottom: 6 })
@@ -2240,83 +2941,93 @@ struct Index {
 
       Scroll() {
         Column() {
-          Text('任务编辑')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.fg'))
-            .width('100%')
-            .margin({ top: 10 })
-          Text('截止日会改变轴上胶囊的长度')
-            .fontSize(12)
+          // v3 任务内容：label + 大输入框
+          Text('任务内容')
+            .fontSize(11)
             .fontColor($r('app.color.muted'))
             .width('100%')
-            .margin({ top: 2, bottom: 16 })
-
-          // 任务标题
-          Text('任务标题')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.muted'))
-            .width('100%')
-            .margin({ bottom: 8 })
+            .margin({ top: 8, bottom: 6 })
           QuickInput({
             text: $draftTitle,
-            placeholder: '要做什么？',
-            boxHeight: 46,
+            placeholder: '记下要做的事…',
+            boxHeight: 52,
             fontSize: 14,
-            boxBg: $r('app.color.card'),
+            boxBg: $r('app.color.glass'),
+            inputId: 'draftTitleInput',
             onCommit: () => {
               this.saveDraft();
             }
           })
 
-          // 所属象限：Q1 / Q2 / Q3 / Q4
+          // v3 所属象限：四字标签，选中态用象限色
           Text('所属象限')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
+            .fontSize(11)
             .fontColor($r('app.color.muted'))
             .width('100%')
-            .margin({ top: 20, bottom: 8 })
-          Row({ space: 7 }) {
+            .margin({ top: 18, bottom: 6 })
+          Row({ space: 6 }) {
             ForEach(QUADRANTS, (meta: QuadrantMeta) => {
-              Text(this.quadrantTag(meta.key))
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.draftQuadrant === meta.key
-                  ? this.quadrantDot(meta.key) : $r('app.color.fg'))
-                .height(44)
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .backgroundColor(this.draftQuadrant === meta.key
-                  ? this.quadBg(meta.key) : $r('app.color.card'))
-                .border({
-                  width: 1,
-                  color: this.draftQuadrant === meta.key
-                    ? this.quadrantDot(meta.key) : $r('app.color.border')
-                })
-                .borderRadius(10)
-                .onClick(() => {
-                  this.draftQuadrant = meta.key;
-                  this.draftImportant = meta.key === Q1 || meta.key === Q2;
-                })
+              Row() {
+                Row()
+                  .width(6)
+                  .height(6)
+                  .borderRadius(3)
+                  .backgroundColor(this.quadrantDot(meta.key))
+                  .margin({ right: 4 })
+                Text(this.quadrantShort(meta.key))
+                  .fontSize(12)
+                  .fontColor(this.quadrantDot(meta.key))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .height(40)
+              .justifyContent(FlexAlign.Center)
+              .borderRadius(20)
+              .border({ width: 1, color: this.quadrantDot(meta.key) })
+              .backgroundColor(this.draftQuadrant === meta.key
+                ? this.quadrantGlass(meta.key) : $r('app.color.transparent'))
+              .backgroundBlurStyle(BlurStyle.Thin)
+              .onClick(() => {
+                this.draftQuadrant = meta.key;
+                this.draftImportant = meta.key === Q1 || meta.key === Q2;
+              })
             }, (meta: QuadrantMeta) => `bq-${meta.key}`)
           }
           .width('100%')
 
-          // 截止日（决定胶囊长度）：今天 / 明天 / 周五 / 未排期
-          Text('截止日（决定胶囊长度）')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
+          // 截止日：单按钮，点击弹出官方 DatePicker 上下滑动选择
+          Text('截止日')
+            .fontSize(11)
             .fontColor($r('app.color.muted'))
             .width('100%')
-            .margin({ top: 20, bottom: 8 })
-          Row({ space: 7 }) {
-            this.EditorDueChip('今天', DateUtil.todayStart())
-            this.EditorDueChip('明天', DateUtil.dayOffset(1))
-            this.EditorDueChip('周五', this.fridayDue())
-            this.EditorDueChip('未排期', 0)
+            .margin({ top: 18, bottom: 6 })
+          Row() {
+            Column({ space: 2 }) {
+              Text(this.draftDue === 0 ? '无排期' : DateUtil.dueLabel(this.draftDue))
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.fg'))
+              Text('点击选择日期')
+                .fontSize(10)
+                .fontColor($r('app.color.muted'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(16)
+              .fontColor([$r('app.color.muted')])
           }
           .width('100%')
+          .height(56)
+          .padding({ left: 14, right: 14 })
+          .backgroundColor($r('app.color.glass'))
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 1, color: $r('app.color.border') })
+          .borderRadius(14)
+          .onClick(() => {
+            this.openDatePicker();
+          })
 
           // 当前状态：整宽按钮，点此切换完成状态
           Text('当前状态')
@@ -2332,45 +3043,15 @@ struct Index {
             .width('100%')
             .height(46)
             .textAlign(TextAlign.Center)
-            .backgroundColor(this.draftDone ? $r('app.color.accent_soft') : $r('app.color.card'))
+            .backgroundColor(this.draftDone ? this.accentGlass() : $r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .border({ width: 1, color: $r('app.color.border') })
             .borderRadius(10)
             .onClick(() => {
               this.draftDone = !this.draftDone;
             })
 
-          Button() {
-            Text('保存并返回')
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.on_accent'))
-          }
-          .width('100%')
-          .height(48)
-          .borderRadius(12)
-          .backgroundColor($r('app.color.accent'))
-          .margin({ top: 24 })
-          .onClick(() => {
-            this.saveDraft();
-          })
-
-          if (this.editingId > 0) {
-            Button() {
-              Text('删除任务')
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
-                .fontColor($r('app.color.danger'))
-            }
-            .width('100%')
-            .height(44)
-            .borderRadius(12)
-            .backgroundColor($r('app.color.card'))
-            .border({ width: 1, color: $r('app.color.border') })
-            .margin({ top: 10, bottom: 24 })
-            .onClick(() => {
-              this.confirmDelete(this.editingId, this.draftTitle);
-            })
-          }
+          // 保存 / 删除已移至底部悬浮操作栏，避免与底部导航重复占位
         }
         .width('100%')
         .padding({ left: 18, right: 18, top: 2, bottom: 18 })
@@ -2380,35 +3061,125 @@ struct Index {
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
-      // 底部导航：与主页共用同一组件（带图标），编辑页置灰时间轴外的项由点击关闭覆盖层
-      this.BottomNav()
+      // 底部操作栏：与悬浮导航栏同构的胶囊 + 独立正圆
+      this.EditorActionBar()
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.bg'))
+    .backgroundColor(this.pageBgColor())
   }
 
   @Builder
   EditorDueChip(label: string, dueAt: number) {
     Text(label)
-      .fontSize(12)
+      .fontSize(11)
       .fontWeight(FontWeight.Medium)
-      .fontColor(DateUtil.startOfDay(this.draftDue) === dueAt || (dueAt === 0 && this.draftDue === 0)
-        ? $r('app.color.accent') : $r('app.color.fg'))
-      .height(44)
+      .fontColor(this.isDraftDuePicked(dueAt) ? $r('app.color.accent') : $r('app.color.muted'))
+      .height(36)
       .layoutWeight(1)
       .textAlign(TextAlign.Center)
-      .backgroundColor(DateUtil.startOfDay(this.draftDue) === dueAt || (dueAt === 0 && this.draftDue === 0)
-        ? $r('app.color.accent_soft') : $r('app.color.card'))
+      .backgroundColor(this.isDraftDuePicked(dueAt) ? this.accentGlass() : $r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .border({
         width: 1,
-        color: DateUtil.startOfDay(this.draftDue) === dueAt || (dueAt === 0 && this.draftDue === 0)
-          ? $r('app.color.accent') : $r('app.color.border')
+        color: this.isDraftDuePicked(dueAt) ? $r('app.color.accent') : $r('app.color.border')
       })
-      .borderRadius(10)
+      .borderRadius(18)
       .onClick(() => {
         this.draftDue = dueAt;
       })
+  }
+
+  /** 编辑页日期胶囊选中判定：无排期按 0 精确匹配，其余按当天零点比较 */
+  private isDraftDuePicked(dueAt: number): boolean {
+    if (dueAt === 0) {
+      return this.draftDue === 0;
+    }
+    return this.draftDue > 0 && DateUtil.startOfDay(this.draftDue) === dueAt;
+  }
+
+  /** 官方 DatePicker 弹层：年/月/日上下滑动选择，底部确定与清除无排期 */
+  @Builder
+  DatePickerSheet() {
+    if (this.showDatePicker) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.scrim'))
+          .onClick(() => {
+            this.showDatePicker = false;
+          })
+
+        Column() {
+          Row() {
+            Text('取消')
+              .fontSize(14)
+              .fontColor(this.keyboardHintColor())
+              .padding({ top: 8, bottom: 8, right: 12 })
+              .onClick(() => {
+                this.showDatePicker = false;
+              })
+            Blank()
+            Text('选择截止日')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.keyboardTextColor())
+            Blank()
+            Text('确定')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.accent'))
+              .padding({ top: 8, bottom: 8, left: 12 })
+              .onClick(() => {
+                const day: number = DateUtil.startOfDay(this.pickedDate.getTime());
+                if (this.datePickerForDock) {
+                  this.dockDue = day;
+                } else {
+                  this.draftDue = day;
+                }
+                this.showDatePicker = false;
+              })
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18, top: 8, bottom: 4 })
+
+          DatePicker({ selected: this.pickedDate })
+            .width('100%')
+            .height(220)
+            .onDateChange((value: Date) => {
+              this.pickedDate = new Date(value.getTime());
+            })
+
+          Row() {
+            Text('清除 · 无排期')
+              .fontSize(14)
+              .fontColor($r('app.color.danger'))
+              .width('100%')
+              .height(44)
+              .textAlign(TextAlign.Center)
+              .backgroundColor(this.keyboardIdleColor())
+              .border({ width: 1, color: $r('app.color.border') })
+              .borderRadius(12)
+              .onClick(() => {
+                if (this.datePickerForDock) {
+                  this.dockDue = 0;
+                } else {
+                  this.draftDue = 0;
+                }
+                this.showDatePicker = false;
+              })
+          }
+          .width('100%')
+          .padding({ left: 18, right: 18, top: 4, bottom: 20 })
+        }
+        .width('100%')
+        .backgroundColor(this.keyboardPanelColor())
+        .borderRadius({ topLeft: 20, topRight: 20 })
+      }
+      .width('100%')
+      .height('100%')
+    }
   }
 
   @Builder
@@ -2508,7 +3279,9 @@ struct Index {
             .fontSize(12)
             .fontColor($r('app.color.danger'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .backgroundColor($r('app.color.bg'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: $r('app.color.border') })
             .borderRadius(12)
             .onClick(() => {
               this.confirmClearCompleted();
@@ -2517,7 +3290,9 @@ struct Index {
             .fontSize(12)
             .fontColor($r('app.color.accent'))
             .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .backgroundColor($r('app.color.accent_soft'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: $r('app.color.border') })
             .borderRadius(12)
             .onClick(() => {
               this.showRuler = false;
@@ -2530,7 +3305,8 @@ struct Index {
       .width('100%')
       .height('62%')
       .padding({ left: 18, right: 18, top: 18, bottom: 22 })
-      .backgroundColor($r('app.color.card'))
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius({ topLeft: 20, topRight: 20 })
     }
     .width('100%')
@@ -2594,7 +3370,9 @@ struct Index {
                     .fontSize(11)
                     .fontColor($r('app.color.accent'))
                     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .backgroundColor($r('app.color.accent_soft'))
+                    .backgroundColor($r('app.color.glass'))
+                    .backgroundBlurStyle(BlurStyle.Thin)
+                    .border({ width: 1, color: $r('app.color.border') })
                     .borderRadius(10)
                     .onClick(() => {
                       this.restoreTask(item);
@@ -2604,7 +3382,9 @@ struct Index {
                     .fontSize(11)
                     .fontColor($r('app.color.danger'))
                     .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .backgroundColor($r('app.color.bg'))
+                    .backgroundColor($r('app.color.glass'))
+                    .backgroundBlurStyle(BlurStyle.Thin)
+                    .border({ width: 1, color: $r('app.color.border') })
                     .borderRadius(10)
                     .margin({ left: 6 })
                     .onClick(() => {
@@ -2626,7 +3406,8 @@ struct Index {
       .width('100%')
       .height('62%')
       .padding({ left: 18, right: 18, top: 18, bottom: 22 })
-      .backgroundColor($r('app.color.card'))
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
       .borderRadius({ topLeft: 20, topRight: 20 })
     }
     .width('100%')
@@ -2651,26 +3432,37 @@ struct Index {
       .color($r('app.color.border'))
   }
 
-  /** 设置选项 chip */
+  /** 设置页操作按钮底色：实色，不启用玻璃模糊 */
+  private settingsChipBg(): string {
+    return this.isLightAppearance() ? '#FFF2F2F4' : '#FF3A3A3C';
+  }
+
+  /** 设置选项 chip：单字为正圆形（40×40），多字为胶囊 */
   @Builder
   OptChip(label: string, selected: boolean) {
     Text(label)
-      .fontSize(11)
+      .fontSize(12)
       .fontColor(selected ? $r('app.color.on_accent') : $r('app.color.fg'))
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-      .backgroundColor(selected ? $r('app.color.accent') : $r('app.color.bg'))
-      .borderRadius(12)
+      .fontWeight(selected ? FontWeight.Medium : FontWeight.Normal)
+      .height(40)
+      .width(label.length <= 1 ? 40 : undefined)
+      .padding(label.length <= 1 ? 0 : { left: 14, right: 14 })
+      .textAlign(TextAlign.Center)
+      .backgroundColor(selected ? $r('app.color.accent') : $r('app.color.transparent'))
+      .borderRadius(20)
   }
 
   /** 设置页统一操作按钮：同底色同字号（11），危险操作用红字 */
   @Builder
   Chip(label: string, onTap: () => void, danger: boolean) {
     Text(label)
-      .fontSize(11)
+      .fontSize(12)
       .fontColor(danger ? $r('app.color.danger') : $r('app.color.fg'))
-      .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-      .backgroundColor($r('app.color.bg'))
-      .borderRadius(10)
+      .height(40)
+      .padding({ left: 16, right: 16 })
+      .textAlign(TextAlign.Center)
+      .backgroundColor(this.settingsChipBg())
+      .borderRadius(20)
       .onClick(() => {
         onTap();
       })
@@ -2685,146 +3477,271 @@ struct Index {
       .margin({ top: 4 })
   }
 
+  /** 协议/隐私正文段落：标题与正文等宽左对齐，避免文字错位 */
   @Builder
   AgreementSection(title: string, body: string) {
-    Column({ space: 6 }) {
+    Column({ space: 8 }) {
       Text(title)
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.fg'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
       Text(body)
         .fontSize(13)
         .lineHeight(22)
         .fontColor($r('app.color.fg'))
+        .width('100%')
+        .textAlign(TextAlign.Start)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
-  /** 首启用户协议页：全屏覆盖，同意前无法使用应用 */
+  /** 首启全屏展示用户协议与隐私说明；同意后设置内不再提供查看入口 */
   @Builder
   AgreementPanel() {
-    Column() {
-      Text('用户协议')
-        .fontSize(22)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.fg'))
-        .width('100%')
-      Text('请完整阅读用户协议与免责声明')
-        .fontSize(12)
-        .fontColor($r('app.color.muted'))
-        .width('100%')
-        .margin({ top: 4 })
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        Text('用户协议与隐私说明')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.fg'))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+        Text('请完整阅读用户协议与隐私说明')
+          .fontSize(12)
+          .fontColor($r('app.color.muted'))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+          .margin({ top: 4 })
 
-      Scroll() {
-        Column({ space: 16 }) {
-          Text('在使用 象限待办（下称「本软件」）之前，请仔细阅读并充分理解本协议与免责声明。点击「同意并继续」即视为您已阅读、理解并同意接受全部内容；如不同意，请点击「不同意并退出」，停止使用本软件。')
-            .fontSize(13)
-            .lineHeight(22)
-            .fontColor($r('app.color.fg'))
-            .width('100%')
+        Scroll() {
+          Column({ space: 16 }) {
+            Text('在使用 象限待办（下称「本软件」）之前，请仔细阅读并充分理解用户协议与隐私说明。点击「同意并继续」即视为您已阅读、理解并接受全部内容；如不同意，请点击「不同意并退出」，停止使用本软件。')
+              .fontSize(13)
+              .lineHeight(22)
+              .fontColor($r('app.color.fg'))
+              .width('100%')
+              .textAlign(TextAlign.Start)
 
-          this.AgreementSection('一、软件性质与知识产权',
-            '本软件由作者独立开发，源码通过 GitHub（仓库 quadrant-todo）公开，供学习研究与非商业使用；软件的界面设计、图标、文档等内容归作者所有。请在遵循仓库附带许可的前提下使用与分发，不得去除或篡改本软件的版权与来源声明后再分发，不得将本软件用于任何违法违规用途。')
+            this.AgreementSection('一、软件性质与知识产权',
+              '本软件由作者独立开发，源码通过 GitHub（仓库 quadrant-todo）公开，供学习研究与非商业使用；软件的界面设计、图标、文档等内容归作者所有。请在遵循仓库附带许可的前提下使用与分发，不得去除或篡改本软件的版权与来源声明后再分发，不得将本软件用于任何违法违规用途。')
 
-          this.AgreementSection('二、数据与隐私',
-            '任务数据默认仅保存在本机数据库中，本软件不会在后台上传您的任何数据。仅当您主动开启「云备份」「本机日历」「日历订阅」等功能时，相关数据才会传输到对应第三方服务，且可随时在设置中关闭。卸载本软件即清除全部本地数据。')
+            this.AgreementSection('二、数据与隐私',
+              '任务数据默认仅保存在本机数据库中，本软件不会在后台上传您的任何数据。仅当您主动开启「本机日历」功能时，相关数据才会写入系统日历，且可随时在设置中关闭。卸载本软件即清除全部本地数据。')
 
-          this.AgreementSection('三、第三方服务',
-            '华为账号、Gitee、系统日历等功能依赖相应第三方提供的服务，其可用性、准确性与安全性由服务提供方负责，作者对第三方服务的变更或中断不承担责任。')
+            this.AgreementSection('三、第三方服务',
+              '华为账号仅用于标识本机数据归属；系统日历等功能依赖相应第三方提供的服务，其可用性、准确性与安全性由服务提供方负责，作者对第三方服务的变更或中断不承担责任。')
 
-          this.AgreementSection('四、免责声明',
-            '本软件按「现状」提供，不作出任何形式的担保。因系统故障、误操作、卸载重装或其他原因导致的任务数据丢失或损坏，作者不承担责任；重要数据请通过「云备份」或「导出备份」定期自行备份。本软件写入系统日历、日历订阅等功能在具体设备上的实际表现以真机为准。')
+            this.AgreementSection('四、隐私说明',
+              '本应用仅在本机保存您创建的任务、分类与设置，不上传任务内容到任何服务器。除您主动开启的本机日历功能外，本应用不访问其他云服务，也不收集通讯录、位置、相册等非必要信息。')
 
-          this.AgreementSection('五、协议的更新',
-            '本协议可能随版本更新而调整。协议内容发生实质变更后，应用将在下次启动时重新提示确认；若您在提示后继续使用本软件，即视为接受更新后的协议。')
+            this.AgreementSection('五、数据存储与备份',
+              '任务数据默认保存在本机数据库（RDB）。设置中的「导出到文件」「从文件恢复」通过系统文件选择器完成，备份文件仅存于您选择的位置；您清除应用数据或卸载应用时，全部本地数据将一并删除。')
+
+            this.AgreementSection('六、免责声明',
+              '本软件按「现状」提供，不作出任何形式的担保。因系统故障、误操作、卸载重装或其他原因导致的任务数据丢失或损坏，作者不承担责任；重要数据请通过「导出到文件」定期自行备份。本软件写入系统日历功能在具体设备上的实际表现以真机为准。')
+
+            this.AgreementSection('七、展示方式',
+              '本协议与隐私说明仅在首次安装启动时展示一次，点击「同意并继续」后不再重复弹出。卸载应用或清除应用数据后重新安装，将再次展示。')
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 2, right: 2, top: 10, bottom: 10 })
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+        .align(Alignment.Top)
+        .margin({ top: 14 })
+
+        Button() {
+          Text('同意并继续')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.selectedTextColor())
         }
         .width('100%')
-        .padding({ top: 10, bottom: 10 })
-      }
-      .layoutWeight(1)
-      .scrollBar(BarState.Auto)
-      .align(Alignment.Top)
-      .margin({ top: 14 })
+        .height(44)
+        .backgroundColor(this.accentSelectedGlass())
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .onClick(() => {
+          this.acceptAgreement();
+        })
 
-      Button() {
-        Text('同意并继续')
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.on_accent'))
+        Button() {
+          Text('不同意并退出')
+            .fontSize(15)
+            .fontColor($r('app.color.fg'))
+        }
+        .width('100%')
+        .height(44)
+        .backgroundColor($r('app.color.glass'))
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .margin({ top: 10 })
+        .onClick(() => {
+          this.declineAgreement();
+        })
       }
       .width('100%')
-      .height(44)
-      .backgroundColor($r('app.color.accent'))
-      .onClick(() => {
-        this.acceptAgreement();
-      })
-
-      Button() {
-        Text('不同意并退出')
-          .fontSize(15)
-          .fontColor($r('app.color.fg'))
-      }
-      .width('100%')
-      .height(44)
+      .height('100%')
+      .padding(20)
       .backgroundColor($r('app.color.card'))
-      .margin({ top: 10 })
-      .onClick(() => {
-        this.declineAgreement();
-      })
+      .borderRadius(0)
+      .shadow({ radius: 24, color: $r('app.color.shadow'), offsetX: 0, offsetY: 8 })
     }
     .width('100%')
     .height('100%')
-    .padding(20)
-    .backgroundColor($r('app.color.bg'))
   }
 
   /** 设置独立页（四页签第 4 页）：全屏显示，页头 + 分组滚动内容 */
+  /** 设置一级分类菜单 */
+  @Builder
+  SettingsGroupMenu() {
+    Column({ space: 12 }) {
+      this.SettingsGroupRow(0, '通用', '背景图片 · 外观 · 字号', $r('sys.symbol.gearshape'))
+      this.SettingsGroupRow(1, '偏好', '排序 · 默认象限 · 握姿 · 卡片 · 恢复', $r('sys.symbol.square_grid_2x2'))
+      this.SettingsGroupRow(2, '同步', '文件备份 · 本机日历 · 清理', $r('sys.symbol.checkmark_circle'))
+      this.SettingsGroupRow(3, '关于', '版本 · 应用 · 系统 · 仓库', $r('sys.symbol.clock'))
+    }
+    .width('100%')
+    .padding({ top: 8 })
+  }
+
+  /** 一级分类单行 */
+  @Builder
+  SettingsGroupRow(group: number, title: string, subtitle: string, icon: Resource) {
+    Row() {
+      SymbolGlyph(icon)
+        .fontSize(22)
+        .fontColor([$r('app.color.fg')])
+        .margin({ right: 14 })
+      Column({ space: 4 }) {
+        Text(title)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.fg'))
+        Text(subtitle)
+          .fontSize(11)
+          .fontColor($r('app.color.muted'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(16)
+        .fontColor([$r('app.color.muted')])
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 16, bottom: 16 })
+    .backgroundColor($r('app.color.glass'))
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .borderRadius(16)
+    .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+    .onClick(() => {
+      this.settingsGroup = group;
+    })
+  }
+
   @Builder
   SettingsView() {
       Column() {
-        Row() {
-          Text('设置')
-            .fontSize(30)
+        Row({ space: 8 }) {
+          if (this.settingsGroup >= 0) {
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(22)
+              .fontColor([$r('app.color.fg')])
+              .rotate({ angle: 180 })
+              .padding({ left: 16 })
+              .onClick(() => {
+                this.settingsGroup = -1;
+              })
+          }
+          Text(this.settingsGroupTitle())
+            .fontSize(24)
             .fontWeight(FontWeight.Bold)
             .fontColor($r('app.color.fg'))
-            .width('100%')
+            .layoutWeight(1)
+            .padding({ left: 0 })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 16, bottom: 8 })
+        .padding({ top: 16, bottom: 8 })
 
         Scroll() {
           Column() {
-            /* ==================== 通用 ==================== */
+            if (this.settingsGroup === -1) {
+              this.SettingsGroupMenu()
+            }
+
+            if (this.settingsGroup === 0) {
+            /* ==================== 通用：背景与外观 / 字号 ==================== */
             this.GroupTitle('通用')
             Column() {
-              Column() {
-                Text('任务排序')
-                  .fontSize(14)
-                  .fontColor($r('app.color.fg'))
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(SORT_OPTIONS, (opt: SettingOption) => {
-                    Row() {
-                      this.OptChip(opt.label, this.settings.sortMode === opt.key)
-                    }
-                    .onClick(() => {
-                      this.changeSortMode(opt.key);
-                    })
-                    .margin({ right: 8, top: 8 })
-                  }, (opt: SettingOption) => `sort-${opt.key}-${this.settings.sortMode === opt.key ? 1 : 0}`)
-                }
+              Text('背景与外观')
+                .fontSize(14)
+                .fontColor($r('app.color.fg'))
                 .width('100%')
-                .margin({ top: 10 })
+              Flex({ wrap: FlexWrap.Wrap }) {
+                // 主选项 1：系统内置底纹
+                Row() {
+                  this.OptChip('系统内置底纹', this.settings.bgCustomPath.length === 0)
+                }
+                .onClick(() => {
+                  this.useBuiltinBg();
+                })
+                .margin({ right: 8, top: 8 })
+                // 主选项 2：自定义图片
+                Row() {
+                  this.OptChip('自定义图片', this.settings.bgCustomPath.length > 0)
+                }
+                .onClick(() => {
+                  this.pickBgImage();
+                })
+                .margin({ right: 8, top: 8 })
+                // 主选项 3：跟随系统自动调整开关
+                Row({ space: 8 }) {
+                  Text('跟随系统自动调整')
+                    .fontSize(12)
+                    .fontColor($r('app.color.fg'))
+                  Toggle({ type: ToggleType.Switch, isOn: this.settings.colorMode === MODE_SYSTEM })
+                    .onChange((isOn: boolean) => {
+                      this.toggleFollowSystem(isOn);
+                    })
+                }
+                .height(40)
+                .padding({ left: 14, right: 14 })
+                .borderRadius(20)
+                .margin({ right: 8, top: 8 })
               }
               .width('100%')
-              .padding({ top: 13, bottom: 13 })
-              .alignItems(HorizontalAlign.Start)
-              this.RowDivider()
 
-              Column() {
-                Text('外观')
-                  .fontSize(14)
-                  .fontColor($r('app.color.fg'))
+              if (this.settings.bgCustomPath.length === 0) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(BG_IMAGE_OPTIONS, (opt: SettingOption) => {
+                    Row() {
+                      this.OptChip(opt.label, this.settings.bgImage === opt.key)
+                    }
+                    .onClick(() => {
+                      this.changeBgImage(opt.key);
+                    })
+                    .margin({ right: 8, top: 8 })
+                  }, (opt: SettingOption) => `bgi-${opt.key}-${this.settings.bgImage === opt.key ? 1 : 0}`)
+                }
+                .width('100%')
+                .margin({ top: 8 })
+              } else {
+                Row({ space: 8 }) {
+                  this.Chip('从相册选择图片…', () => {
+                    this.pickBgImage();
+                  }, false)
+                  this.Chip('恢复默认背景', () => {
+                    this.clearBgImage();
+                  }, false)
+                }
+                .width('100%')
+                .margin({ top: 8 })
+              }
+
+              if (this.settings.colorMode !== MODE_SYSTEM) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(COLOR_MODE_OPTIONS, (opt: SettingOption) => {
                     Row() {
@@ -2834,122 +3751,145 @@ struct Index {
                       this.changeColorMode(opt.key);
                     })
                     .margin({ right: 8, top: 8 })
-                  }, (opt: SettingOption) => `mode-${opt.key}-${this.settings.colorMode === opt.key ? 1 : 0}`)
+                  }, (opt: SettingOption) => `color-${opt.key}-${this.settings.colorMode === opt.key ? 1 : 0}`)
                 }
                 .width('100%')
-                .margin({ top: 10 })
-                Text('「跟随系统」与系统深色模式同步，切换后立即生效')
-                  .fontSize(10)
-                  .fontColor($r('app.color.muted'))
-                  .margin({ top: 8 })
+                .margin({ top: 8 })
               }
-              .width('100%')
-              .padding({ top: 13, bottom: 13 })
-              .alignItems(HorizontalAlign.Start)
-              this.RowDivider()
-
-              Column() {
-                Row() {
-                  Text('字体大小')
-                    .fontSize(14)
-                    .fontColor($r('app.color.fg'))
-                    .layoutWeight(1)
-                  Text(this.fontModeLabel())
-                    .fontSize(12)
-                    .fontColor($r('app.color.muted'))
-                }
-                .width('100%')
-
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(FONT_MODE_OPTIONS, (opt: SettingOption) => {
-                    Row() {
-                      this.OptChip(opt.label, this.settings.fontMode === opt.key)
-                    }
-                    .onClick(() => {
-                      this.changeFontMode(opt.key);
-                    })
-                    .margin({ right: 8, top: 8 })
-                  }, (opt: SettingOption) => `font-${opt.key}-${this.settings.fontMode === opt.key ? 1 : 0}`)
-                }
-                .width('100%')
-                .margin({ top: 10 })
-
-                Text(this.settings.fontMode === FONT_FOLLOW
-                  ? '字号随系统「设置 → 显示和亮度 → 字体大小」变化，应用最多放大 1.75 倍'
-                  : '自定义档位覆盖系统字号；改回「跟随系统」后重新打开应用即恢复跟随')
-                  .fontSize(10)
-                  .fontColor($r('app.color.muted'))
-                  .margin({ top: 8 })
-              }
-              .width('100%')
-              .padding({ top: 13, bottom: 13 })
-              .alignItems(HorizontalAlign.Start)
-              this.RowDivider()
-
-              Column() {
-                Text('大卡片（6*4）显示条数')
-                  .fontSize(14)
-                  .fontColor($r('app.color.fg'))
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(WIDGET_LINE_OPTIONS, (opt: SettingOption) => {
-                    Row() {
-                      this.OptChip(opt.label, this.settings.widgetLines === opt.key)
-                    }
-                    .onClick(() => {
-                      this.changeWidgetLines(opt.key);
-                    })
-                    .margin({ right: 8, top: 8 })
-                  }, (opt: SettingOption) => `lines-${opt.key}-${this.settings.widgetLines === opt.key ? 1 : 0}`)
-                }
-                .width('100%')
-                .margin({ top: 10 })
-              }
-              .width('100%')
-              .padding({ top: 13, bottom: 13 })
-              .alignItems(HorizontalAlign.Start)
             }
             .width('100%')
-            .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
+            .padding({ left: 14, right: 14, top: 16, bottom: 16 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
 
-            /* ==================== 备份（本地文件导入导出） ==================== */
-            this.GroupTitle('备份')
+            }
+
+            if (this.settingsGroup === 1) {
+            /* ==================== 偏好：排序 / 默认象限 / 握姿 / 卡片 / 恢复 ==================== */
+            this.GroupTitle('偏好')
+            Column() {
+              Text('任务排序')
+                .fontSize(14)
+                .fontColor($r('app.color.fg'))
+                .width('100%')
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(SORT_OPTIONS, (opt: SettingOption) => {
+                  Row() {
+                    this.OptChip(opt.label, this.settings.sortMode === opt.key)
+                  }
+                  .onClick(() => {
+                    this.changeSortMode(opt.key);
+                  })
+                  .margin({ right: 8, top: 8 })
+                }, (opt: SettingOption) => `sort-${opt.key}-${this.settings.sortMode === opt.key ? 1 : 0}`)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 14, bottom: 14 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
+
+            this.GroupTitle('新建默认象限')
+            Column() {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(QUADRANTS, (meta: QuadrantMeta) => {
+                  Row() {
+                    this.OptChip(meta.name, this.settings.defaultQuadrant === meta.key)
+                  }
+                  .onClick(() => {
+                    this.changeDefaultQuadrant(meta.key);
+                  })
+                  .margin({ right: 8, top: 4 })
+                }, (meta: QuadrantMeta) => `dq-${meta.key}-${this.settings.defaultQuadrant === meta.key ? 1 : 0}`)
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 14 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
+
+            this.GroupTitle('智感握姿')
             Column() {
               Row() {
-                Text('自动备份')
-                  .fontSize(14)
-                  .fontColor($r('app.color.fg'))
-                  .layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.autoBackup })
+                Column({ space: 4 }) {
+                  Text('新增按钮跟随握持手')
+                    .fontSize(14)
+                    .fontColor($r('app.color.fg'))
+                  Text('左手握持时「+」靠左，右手握持时靠右')
+                    .fontSize(10)
+                    .fontColor($r('app.color.muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.handedEnabled })
                   .selectedColor($r('app.color.accent'))
                   .onChange((isOn: boolean) => {
-                    this.toggleAutoBackup(isOn);
+                    this.toggleHanded(isOn);
                   })
               }
               .width('100%')
-              .padding({ top: 6, bottom: 6 })
-              this.RowDivider()
+              .padding({ top: 10, bottom: 10 })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
 
-              Row({ space: 8 }) {
-                this.Chip(this.backupBusy ? '处理中…' : '备份到云端', () => {
-                  this.doBackupNow();
-                }, false)
-                this.Chip('从云端恢复', () => {
-                  this.doRestore();
-                }, false)
-                Blank()
-                Text(this.lastBackupText.length > 0 ? `上次：${this.lastBackupText}` : '尚未备份')
-                  .fontSize(10)
-                  .fontColor($r('app.color.muted'))
+            this.GroupTitle('数据恢复')
+            Column() {
+              Row() {
+                Column({ space: 4 }) {
+                  Text('可恢复任务')
+                    .fontSize(14)
+                    .fontColor($r('app.color.fg'))
+                  Text('误完成的待办在这里找回')
+                    .fontSize(11)
+                    .fontColor($r('app.color.muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Text('查看')
+                  .fontSize(11)
+                  .fontColor($r('app.color.accent'))
+                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                  .border({ width: 1, color: $r('app.color.border') })
+                  .borderRadius(8)
+                  .onClick(() => {
+                    this.openDone();
+                  })
               }
               .width('100%')
-              .padding({ top: 12, bottom: 12 })
-              this.RowDivider()
+              .padding({ top: 13, bottom: 13 })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
+            }
 
+            if (this.settingsGroup === 2) {
+            /* ==================== 同步（备份 / 本机日历 / 清理） ==================== */
+            this.GroupTitle('同步 · 文件备份')
+            Column() {
               Row({ space: 8 }) {
-                this.Chip('导出到文件', () => {
+                this.Chip(this.backupBusy ? '处理中…' : '导出到文件', () => {
                   this.doExportFile();
                 }, false)
                 this.Chip('从文件恢复', () => {
@@ -2958,7 +3898,6 @@ struct Index {
               }
               .width('100%')
               .padding({ top: 12, bottom: 12 })
-              this.RowDivider()
               Text('导出/导入走系统文件选择器，备份文件保存在本机')
                 .fontSize(10)
                 .fontColor($r('app.color.muted'))
@@ -2967,16 +3906,18 @@ struct Index {
             }
             .width('100%')
             .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
 
-            /* ==================== 本机日历 ==================== */
-            this.GroupTitle('本机日历')
+            /* ==================== 本机日历（归入同步组） ==================== */
+            Row().width('100%').height(8)
             Column() {
               Row() {
                 Column() {
-                  Text('同步到系统日历')
+                  Text('写入本机日历')
                     .fontSize(14)
                     .fontColor($r('app.color.fg'))
                   Text(this.localCalEnabled ?
@@ -3019,115 +3960,15 @@ struct Index {
             }
             .width('100%')
             .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
 
-            /* ==================== 日历订阅 ==================== */
-            this.GroupTitle('日历订阅（iPhone / Google）')
-            Column() {
-              Row() {
-                Text('同步到日历订阅')
-                  .fontSize(14)
-                  .fontColor($r('app.color.fg'))
-                  .layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.calEnabled })
-                  .selectedColor($r('app.color.accent'))
-                  .onChange((isOn: boolean) => {
-                    this.calToggle(isOn);
-                  })
-              }
-              .width('100%')
-              .padding({ top: 6, bottom: 6 })
 
-              if (this.calEnabled) {
-                this.RowDivider()
-                Column({ space: 8 }) {
-                  TextInput({ placeholder: 'Gitee 用户名', text: this.calOwner })
-                    .fontSize(12)
-                    .fontColor($r('app.color.fg'))
-                    .placeholderColor($r('app.color.muted'))
-                    .height(38)
-                    .width('100%')
-                    .backgroundColor($r('app.color.bg'))
-                    .borderRadius(10)
-                    .padding({ left: 10, right: 10 })
-                    .onChange((value: string) => {
-                      this.calOwner = value;
-                    })
-                  TextInput({ placeholder: '仓库名（须为公开仓库）', text: this.calRepo })
-                    .fontSize(12)
-                    .fontColor($r('app.color.fg'))
-                    .placeholderColor($r('app.color.muted'))
-                    .height(38)
-                    .width('100%')
-                    .backgroundColor($r('app.color.bg'))
-                    .borderRadius(10)
-                    .padding({ left: 10, right: 10 })
-                    .onChange((value: string) => {
-                      this.calRepo = value;
-                    })
-                  TextInput({ placeholder: 'Gitee 私人令牌（勾选 projects 权限）', text: this.calToken })
-                    .fontSize(12)
-                    .fontColor($r('app.color.fg'))
-                    .placeholderColor($r('app.color.muted'))
-                    .height(38)
-                    .width('100%')
-                    .backgroundColor($r('app.color.bg'))
-                    .borderRadius(10)
-                    .padding({ left: 10, right: 10 })
-                    .onChange((value: string) => {
-                      this.calToken = value;
-                    })
-                  Row({ space: 8 }) {
-                    this.Chip('保存配置', () => {
-                      this.calSave();
-                    }, false)
-                    this.Chip(this.calBusy ? '同步中…' : '立即同步', () => {
-                      this.calSyncNow();
-                    }, false)
-                    if (this.calUrl.length > 0) {
-                      this.Chip('复制订阅链接', () => {
-                        this.calCopyUrl();
-                      }, false)
-                    }
-                  }
-                  .width('100%')
-
-                  if (this.calUrl.length > 0) {
-                    Text(this.calUrl)
-                      .fontSize(10)
-                      .fontColor($r('app.color.muted'))
-                      .width('100%')
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  if (this.calLastSync.length > 0) {
-                    Text(`上次同步：${this.calLastSync}`)
-                      .fontSize(10)
-                      .fontColor($r('app.color.muted'))
-                      .width('100%')
-                  }
-                }
-                .width('100%')
-                .padding({ top: 12, bottom: 12 })
-                .alignItems(HorizontalAlign.Start)
-              }
-              this.RowDivider()
-              Text('带截止日的未完成任务会以「全天事件」推送到你的 Gitee 仓库；iPhone 在「日历 → 账户 → 添加订阅日历」粘贴链接即可，订阅约每 30 分钟自动刷新。链接含随机段，仅持有完整地址者可见。')
-                .fontSize(10)
-                .fontColor($r('app.color.muted'))
-                .width('100%')
-                .padding({ top: 10, bottom: 12 })
-            }
-            .width('100%')
-            .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
-            .borderRadius(16)
-            .alignItems(HorizontalAlign.Start)
-
-            /* ==================== 数据清理 ==================== */
-            this.GroupTitle('数据清理')
+            /* ==================== 数据清理（归入同步组） ==================== */
+            Row().width('100%').height(8)
             Column() {
               Row({ space: 10 }) {
                 this.Chip('清理已完成', () => {
@@ -3142,14 +3983,18 @@ struct Index {
             }
             .width('100%')
             .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
+            }
 
+            if (this.settingsGroup === 3) {
             /* ==================== 关于 ==================== */
             this.GroupTitle('关于')
             Column() {
-              /* 折叠头：点按展开 / 收起 */
+              /* 版本信息常驻展示，不再折叠 */
               Row() {
                 Text('象限待办')
                   .fontSize(14)
@@ -3158,20 +4003,11 @@ struct Index {
                 Text(`v${APP_VERSION}`)
                   .fontSize(12)
                   .fontColor($r('app.color.muted'))
-                SymbolGlyph($r('sys.symbol.chevron_down'))
-                  .fontSize(13)
-                  .fontColor([$r('app.color.muted')])
-                  .margin({ left: 6 })
-                  .rotate({ angle: this.aboutExpanded ? 180 : 0 })
               }
               .width('100%')
               .padding({ top: 13, bottom: 13 })
-              .onClick(() => {
-                this.aboutExpanded = !this.aboutExpanded;
-              })
 
-              if (this.aboutExpanded) {
-                this.RowDivider()
+              this.RowDivider()
 
                 Row() {
                   Text('应用')
@@ -3202,44 +4038,27 @@ struct Index {
                 this.RowDivider()
 
                 Row() {
-                  Text('源码')
+                  Text('仓库')
                     .fontSize(14)
                     .fontColor($r('app.color.fg'))
                     .layoutWeight(1)
-                  Text('GitHub · quadrant-todo')
-                    .fontSize(12)
+                  Text('github.com/zhiqiuyan/HarmonyTodo')
+                    .fontSize(11)
                     .fontColor($r('app.color.muted'))
                     .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
                 .width('100%')
                 .padding({ top: 13, bottom: 13 })
-
-                this.RowDivider()
-
-                Column({ space: 6 }) {
-                  Text('一款本地优先的四象限任务管理应用：按「重要 / 紧急」两维把待办放进四个象限，任务默认只存在本机数据库（RDB），可选备份到云端或写入系统日历。')
-                    .fontSize(10)
-                    .fontColor($r('app.color.muted'))
-                  Text('任务与账号均不上传（云备份由你主动开启除外），卸载应用即清除全部本地数据。')
-                    .fontSize(10)
-                    .fontColor($r('app.color.muted'))
-                  Text('源码说明：本应用是开源项目 quadrant-todo（github.com/jailedxiu/quadrant-todo）的 HarmonyOS 移植版，界面与数据层为 ArkTS 重写，遵循原项目开源许可。')
-                    .fontSize(10)
-                    .fontColor($r('app.color.muted'))
-                  Text('免责条款：本应用按「现状」提供，不作任何明示或默示的担保。任务数据保存在本机，请定期使用备份功能；因设备故障、误操作、卸载或第三方服务（华为云 / Gitee）异常导致的数据丢失，开发者不承担任何责任。')
-                    .fontSize(10)
-                    .fontColor($r('app.color.muted'))
-                }
-                .width('100%')
-                .padding({ top: 12, bottom: 16 })
-                .alignItems(HorizontalAlign.Start)
-              }
             }
             .width('100%')
             .padding({ left: 14, right: 14 })
-            .backgroundColor($r('app.color.card'))
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
             .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
+            }
 
             Text('')
               .width('100%')
@@ -3254,16 +4073,32 @@ struct Index {
         .align(Alignment.Top)
       }
       .width('100%')
-      .height('100%')
+      .layoutWeight(1)
       .padding({ left: 16, right: 16, bottom: 8 })
-      .backgroundColor($r('app.color.bg'))
+      .backgroundColor(this.pageBgColor())
   }
 
   build() {
-    Stack() {
+    // 外层只放背景：不设 inset padding，并扩展到上下安全区，避免状态栏/底部导航条留白。
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 沙盒绝对路径在 backgroundImage 中不可靠，改用 Image 组件铺底（内置底纹同样走这条路径）。
+      if (this.bgPixelMap !== undefined) {
+        Image(this.bgPixelMap)
+          .width('100%')
+          .height(this.fullScreenHeight > 0 ? this.fullScreenHeight : '100%')
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+      } else if (this.settings.bgCustomPath.length === 0 && this.settings.bgImage > 0) {
+        Image(this.pageBgImage())
+          .width('100%')
+          .height(this.fullScreenHeight > 0 ? this.fullScreenHeight : '100%')
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+      }
+      Stack({ alignContent: Alignment.BottomStart }) {
       Column() {
         if (this.navTab === 0) {
-          // 今日：光感 Hero + 时间轴 + 底部输入行
+          // 今日：时间轴（新建入口改为底部悬浮加号）
           this.Header()
           if (this.ready) {
             this.Board()
@@ -3278,7 +4113,6 @@ struct Index {
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
           }
-          this.TimelineDock()
         } else if (this.navTab === 1) {
           // 四象限矩阵
           this.MatrixPage()
@@ -3293,7 +4127,12 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.bg'))
+      .backgroundColor(this.pageBgColor())
+
+      // 新建输入行：贴底浮层，键盘弹起时随键盘上浮（RESIZE 模式）
+      if (this.showDock) {
+        this.TimelineDock()
+      }
 
       if (this.showEditor) {
         this.FullTaskEditor()
@@ -3310,14 +4149,21 @@ struct Index {
       if (!this.agreed) {
         this.AgreementPanel()
       }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.pageBgColor())
+      // 键盘弹起时移除 BOTTOM 扩展：否则内容被延伸到键盘区域，
+      // 抵消 RESIZE 压缩，导致底部归类键落到键盘下方被遮挡。
+      .expandSafeArea([SafeAreaType.SYSTEM],
+        this.keyboardVisible ? [SafeAreaEdge.TOP] : [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .padding({ top: this.topInset, bottom: this.keyboardVisible ? 0 : this.bottomInset })
+
+      this.DatePickerSheet()
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.bg'))
-    // 键盘弹起时移除 BOTTOM 扩展：否则内容被延伸到键盘区域，
-    // 抵消 RESIZE 压缩，导致底部归类键落到键盘下方被遮挡。
-    .expandSafeArea([SafeAreaType.SYSTEM],
-      this.keyboardVisible ? [SafeAreaEdge.TOP] : [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    .padding({ top: this.topInset, bottom: this.keyboardVisible ? 0 : this.bottomInset })
+    .backgroundColor(this.pageBgColor())
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
