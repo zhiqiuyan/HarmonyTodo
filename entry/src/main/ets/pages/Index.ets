@@ -698,6 +698,23 @@ struct Index {
     return this.tintedGlass(this.quadrantDot(quadrant), alphaOverride);
   }
 
+  /** 时间线完成按钮底色：取象限实色并加深约 25%，保持同色系但比胶囊更沉稳 */
+  private quadrantDeep(quadrant: number): string {
+    let argb: number = 0xFF8A8D93;
+    if (this.ctx !== undefined) {
+      try {
+        argb = this.ctx.resourceManager.getColorSync(this.quadrantDot(quadrant));
+      } catch (err) {
+        argb = 0xFF8A8D93;
+      }
+    }
+    const factor: number = 0.75;
+    const r: number = Math.round(((argb >> 16) & 0xFF) * factor);
+    const g: number = Math.round(((argb >> 8) & 0xFF) * factor);
+    const b: number = Math.round((argb & 0xFF) * factor);
+    return `#FF${this.hex2(r)}${this.hex2(g)}${this.hex2(b)}`;
+  }
+
   /** 强调色 / 危险色按钮的同款玻璃底色 */
   private accentGlass(): string {
     return this.tintedGlass($r('app.color.accent'));
@@ -1866,13 +1883,12 @@ struct Index {
       Button() {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(18)
-          .fontColor([this.selectedTextColor()])
+          .fontColor([$r('app.color.on_accent')])
       }
       .width(40)
       .height(40)
       .borderRadius(20)
-      .backgroundColor(this.accentSelectedGlass())
-      .backgroundBlurStyle(BlurStyle.Thin)
+      .backgroundColor(this.quadrantDeep(item.quadrant))
       .margin({ left: 8 })
       .flexShrink(0)
       .onClick(() => {
