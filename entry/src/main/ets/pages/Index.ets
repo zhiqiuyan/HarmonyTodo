@@ -1,7 +1,7 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
-import { window, KeyboardAvoidMode, curves } from '@kit.ArkUI';
+import { window, KeyboardAvoidMode, curves, uiAppearance } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { image } from '@kit.ImageKit';
@@ -24,7 +24,7 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.1';
+const APP_VERSION: string = '2.0.2';
 /** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
@@ -91,8 +91,15 @@ struct Index {
   /** 账号与设置（账号仅作数据维度，不再提供管理界面） */
   @State account: Account = new Account();
   @State settings: AppSettings = new AppSettings();
-  /** 系统深浅色实时同步：键盘与动态配色共用同一外观来源 */
+  /** 系统深浅色实时同步：应用外观配色来源，可能被 setColorMode 固定 */
   @StorageProp('appearanceColorMode') appearanceColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+  /** 系统真实深浅色：在任何 setColorMode 之前捕获，回退来源 */
+  @StorageProp('systemColorMode') systemColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
+  /** 新建待办弹层配色的响应式来源：uiAppearance.getDarkMode() 为非响应式主动读取，
+   *  且应用 setColorMode 后无法订阅系统深浅色变化；故弹层显示期间轮询写入本状态驱动即时刷新。 */
+  @State sysLight: boolean = true;
+  /** 系统色轮询定时器：仅弹层显示期间运行，隐藏即停避免空转耗电 */
+  private sysLightTimer: number = -1;
   @State showSettings: boolean = false;
 
   /** 协议与隐私说明：false 时全屏展示首启页，同意前无法使用应用；设置内不再提供查看入口 */
@@ -102,7 +109,7 @@ struct Index {
   @State settingsGroup: number = -1;
 
   /** 新建待办底部输入行：点悬浮加号浮出，随键盘上浮；编辑已有待办仍走全屏编辑器 */
-  @State showDock: boolean = false;
+  @State @Watch('onOverlayVisibleChange') showDock: boolean = false;
   /** 编辑面板 */
   @State showEditor: boolean = false;
   @State editingId: number = 0;
@@ -113,7 +120,7 @@ struct Index {
   @State draftDate: Date = new Date();
   @State showCalendar: boolean = false;
   /** 新建待办日期弹窗：DatePicker 上下滑动选择，确认前先放临时日期 */
-  @State showDatePicker: boolean = false;
+  @State @Watch('onOverlayVisibleChange') showDatePicker: boolean = false;
   @State pickedDate: Date = new Date();
   /** 日期弹窗回写目标：false=全屏编辑页 draftDue，true=底部输入行 dockDue */
   @State datePickerForDock: boolean = false;
@@ -209,6 +216,11 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    // 停止系统深浅色轮询，避免页面销毁后定时器空转
+    if (this.sysLightTimer !== -1) {
+      clearInterval(this.sysLightTimer);
+      this.sysLightTimer = -1;
+    }
     try {
       if (canIUse('SystemCapability.MultimodalAwareness.Motion')) {
         motion.off('holdingHandChanged', this.holdingHandCallback);
@@ -245,6 +257,8 @@ struct Index {
       await repo.init(context);
       repo.useAccount(this.account.id);
       this.applyEffectiveColorMode();
+      // 初始化弹层配色来源：系统真实深浅色（不受壁纸触发的 setColorMode 影响）
+      this.syncSystemLight();
       this.refreshHuaweiState();
       // 自动备份入口已移除：关闭历史设置中残留的自动备份，避免后台继续上传
       this.autoBackup = false;
@@ -764,14 +778,48 @@ struct Index {
     return this.isLightAppearance() ? '#00000000' : '#33FFFFFF';
   }
 
-  /** 系统键盘外观：随系统深浅色实时变化，不受应用内外观/背景图亮度影响 */
+  /** 系统键盘外观：读响应式状态 sysLight，确保系统深浅色切换时弹层即时重绘。
+   *  sysLight 由 syncSystemLight() 从 uiAppearance.getDarkMode()（系统配置，不受应用
+   *  setColorMode 影响）写入，并在弹层显示期间轮询刷新——因为应用 setColorMode 后无法
+   *  订阅系统色变化，getDarkMode() 又是非响应式主动读取，必须用 @State 驱动重绘。 */
   private keyboardIsLight(): boolean {
-    let mode: number = this.appearanceColorMode;
-    if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET && this.ctx !== undefined &&
-      this.ctx.config.colorMode !== undefined) {
-      mode = this.ctx.config.colorMode;
+    return this.sysLight;
+  }
+
+  /** 读取系统真实深浅色写入 sysLight；读取失败时回退到 systemColorMode / 应用 config。
+   *  仅在值变化时赋值，避免无谓重绘。 */
+  private syncSystemLight(): void {
+    let light: boolean = true;
+    try {
+      light = uiAppearance.getDarkMode() === uiAppearance.DarkMode.ALWAYS_LIGHT;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'getDarkMode failed: %{public}s', (err as Error).message);
+      let mode: number = this.systemColorMode;
+      if (mode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET && this.ctx !== undefined &&
+        this.ctx.config.colorMode !== undefined) {
+        mode = this.ctx.config.colorMode;
+      }
+      light = mode !== ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     }
-    return mode !== ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    if (this.sysLight !== light) {
+      this.sysLight = light;
+    }
+  }
+
+  /** 弹层显隐回调：出现时立即同步一次系统色并启动轮询，全部收起时停止轮询省电。
+   *  轮询是「在弹层内切换系统深浅色也能即时刷新」的关键：应用锁定 colorMode 后收不到系统变化通知。 */
+  private onOverlayVisibleChange(): void {
+    if (this.showDock || this.showDatePicker) {
+      this.syncSystemLight();
+      if (this.sysLightTimer === -1) {
+        this.sysLightTimer = setInterval(() => {
+          this.syncSystemLight();
+        }, 250);
+      }
+    } else if (this.sysLightTimer !== -1) {
+      clearInterval(this.sysLightTimer);
+      this.sysLightTimer = -1;
+    }
   }
 
   /** 外观模式实际生效档位：默认跟随系统时按系统深浅色映射到浅色/深色按钮 */

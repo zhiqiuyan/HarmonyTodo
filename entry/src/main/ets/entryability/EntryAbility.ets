@@ -2,7 +2,7 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { SettingsStore } from '../data/SettingsStore';
-import { MODE_DARK, MODE_LIGHT, AppSettings } from '../model/AppSettings';
+import { MODE_DARK, MODE_LIGHT, MODE_SYSTEM, AppSettings } from '../model/AppSettings';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
@@ -17,6 +17,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    // 在任何 setColorMode 之前固化系统真实深浅色，供新建待办弹层匹配系统键盘配色。
+    // 官方约束：应用 setColorMode 后无法再通过订阅感知系统深浅色变化，故必须提前独立保存。
+    AppStorage.setOrCreate('systemColorMode', this.context.config.colorMode);
     AppStorage.setOrCreate('appearanceColorMode', this.context.config.colorMode);
     // 先把外观设置应用好，再加载页面，避免启动瞬间的浅色闪烁
     // 字号完全由 configuration.json 的 fontSizeScale:followSystem 跟随系统
@@ -40,7 +43,18 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    // 应用外观状态始终跟随配置回调（自定义背景时会被 setColorMode 固定为背景明暗）
     AppStorage.setOrCreate('appearanceColorMode', newConfig.colorMode);
+    // 系统真实深浅色只在应用未固定外观时刷新：一旦 setColorMode 固定，
+    // 该回调携带的将是应用设定值而非系统值，此时必须保留已捕获的系统值供弹层匹配系统键盘。
+    try {
+      const settings: AppSettings = SettingsStore.current();
+      if (settings.colorMode === MODE_SYSTEM && settings.bgCustomPath.length === 0) {
+        AppStorage.setOrCreate('systemColorMode', newConfig.colorMode);
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'sync systemColorMode failed: %{public}s', (err as Error).message);
+    }
   }
 
   private async applyLaunchPreferences(): Promise<void> {
