@@ -545,15 +545,15 @@ struct Index {
   }
 
   /**
-   * 时间轴刻度基准宽度：取第一行月份宽度（2字=24vp、3字=36vp）。
+   * 时间轴刻度基准宽度：取第一行月份宽度（14vp 字号，2字=28vp、3字=42vp）。
    * 首行月份左对齐铺满此宽度，其余月份、日期与竖线均以此宽度的中线居中。
    */
   private tickInnerWidth(): number {
     const tasks: TaskItem[] = this.timelineTasks();
     if (tasks.length === 0) {
-      return 36;
+      return 42;
     }
-    return Math.max(this.monthCN(tasks[0].dueAt).length * 12, 24);
+    return Math.max(this.monthCN(tasks[0].dueAt).length * 14, 28);
   }
 
   /** 是否为时间轴首行：仅首行月份左对齐，其余行月份跟随中线居中 */
@@ -563,11 +563,11 @@ struct Index {
   }
 
   /**
-   * 非首行月份文字框固定 36vp（最长「拾壹月/拾贰月」），
+   * 非首行月份文字框固定 42vp（14vp 字号下最长「拾壹月/拾贰月」），
    * 再按首行月份的中线做水平偏移，避免两字首行时三字月份被挤换行。
    */
   private tickMonthOffset(): number {
-    return this.tickInnerWidth() / 2 - 18;
+    return this.tickInnerWidth() / 2 - 21;
   }
 
   /** 胶囊长度（vp）：越迫近越长，未排期最短。与原型 DUE_LEN 同序。 */
@@ -1897,25 +1897,25 @@ struct Index {
     Column() {
       // 所有月份统一居中于同一条中心线；首行文字铺满基准宽度，视觉上仍与其他模块左对齐
       Text(this.monthCN(item.dueAt))
-        .fontSize(12)
-        .fontColor($r('app.color.accent'))
-        .width(this.isFirstTick(item) ? this.tickInnerWidth() : 36)
-        .height(20)
+        .fontSize(14)
+        .fontColor($r('app.color.fg'))
+        .width(this.isFirstTick(item) ? this.tickInnerWidth() : 42)
+        .height(22)
         .textAlign(TextAlign.Center)
         .offset({ x: this.isFirstTick(item) ? 0 : this.tickMonthOffset(), y: 0 })
 
       // 日期 + 竖线：宽度统一取第一行月份宽度 → 中心线固定，不随各行月份字数变化
       Column() {
         Text(item.dueAt > 0 ? new Date(item.dueAt).getDate().toString() : '未')
-          .fontSize(12)
-          .fontColor($r('app.color.muted'))
+          .fontSize(14)
+          .fontColor($r('app.color.fg'))
           .width('100%')
-          .height(20)
+          .height(22)
           .textAlign(TextAlign.Center)
         Column()
           .width(1)
           .layoutWeight(1)
-          .backgroundColor($r('app.color.border'))
+          .backgroundColor($r('app.color.fg'))
       }
       .width(this.tickInnerWidth())
       .layoutWeight(1)
