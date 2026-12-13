@@ -24,7 +24,7 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.3';
+const APP_VERSION: string = '2.0.4';
 /** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
@@ -167,6 +167,17 @@ struct Index {
   @State dockEditId: number = 0;
   /** 编辑态保留原重要标记，避免经输入行保存时丢失 */
   @State dockEditImportant: boolean = false;
+
+  /**
+   * 时间线胶囊淡出：按滚动位置逐帧连续计算 opacity（0~1）。
+   * 淡出区间严格落在底部导航栏那一段：胶囊中心进入导航栏顶 → 到视口底（导航栏下）线性降为 0。
+   * 与背景色无关，自定义壁纸/内置底纹下效果一致。key = 任务 id，值 = 当前透明度。
+   */
+  @State capsuleFade: Map<number, number> = new Map();
+  /** 时间线列表滚动控制器与视口几何：onDidScroll/onAreaChange 逐帧更新 */
+  private timelineScroller: Scroller = new Scroller();
+  private timelineScrollY: number = 0;
+  private timelineListH: number = 0;
 
   /** 四个格子的快速输入框内容（编辑面板与兼容旧数据保留） */
   @State inputQ1: string = '';
@@ -655,6 +666,38 @@ struct Index {
       return b.updatedAt - a.updatedAt;
     });
     return result;
+  }
+
+  /**
+   * 逐帧重算时间线胶囊透明度：淡出区间严格落在底部导航栏那一段。
+   * 胶囊中心进入「导航栏顶部」时 opacity=1，继续下滑到「视口底部（导航栏下方）」时 opacity=0，
+   * 区间内线性插值，形成完整 0~100% 连续淡出。与背景/壁纸无关。
+   */
+  private recalcCapsuleFade(): void {
+    const rowH: number = 80;                 // ListItem 行高（由 TimelineTick 高度 80 决定）
+    const navZone: number = 74;              // 底部导航栏占用高度：56 高 + 6 margin + 安全区余量
+    const listH: number = this.timelineListH;
+    if (listH <= 0) {
+      return;                               // 视口高度尚未就绪，保持默认不透明
+    }
+    const tasks: TaskItem[] = this.timelineTasks();
+    const next = new Map<number, number>();
+    const fadeStart: number = listH - navZone;   // 导航栏顶部：开始淡出
+    for (let i = 0; i < tasks.length; i++) {
+      const centerY: number = i * rowH + rowH / 2 - this.timelineScrollY;
+      let alpha: number = 1;
+      if (centerY > fadeStart) {
+        alpha = (listH - centerY) / navZone;      // 到视口底恰好为 0，中间线性
+      }
+      if (alpha < 0) {
+        alpha = 0;
+      }
+      if (alpha > 1) {
+        alpha = 1;
+      }
+      next.set(tasks[i].id, alpha);
+    }
+    this.capsuleFade = next;
   }
 
   /** B 方案编辑屏象限按钮标签：Q1 / Q2 / Q3 / Q4 */
@@ -1768,7 +1811,9 @@ struct Index {
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: 0 }) {
+          // 按滚动位置逐帧计算每个胶囊透明度：淡出区间严格落在底部导航栏那一段，
+          // 中心从导航栏顶部到视口底线性 1→0，连续无跳变。与背景/壁纸无关。
+          List({ space: 0, scroller: this.timelineScroller }) {
             ForEach(this.timelineTasks(), (item: TaskItem) => {
               ListItem() {
                 Row() {
@@ -1782,11 +1827,22 @@ struct Index {
                 .width('100%')
                 .alignItems(VerticalAlign.Top)
               }
+              .opacity(this.capsuleFade.get(item.id) ?? 1)
             }, (item: TaskItem) => `tl-${item.id}-${item.updatedAt}`)
           }
           .width('100%')
-          .layoutWeight(1)
+          .height('100%')
           .scrollBar(BarState.Off)
+          .layoutWeight(1)
+          .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+            // 注意：回调的 scrollOffset 是本帧增量，累计偏移须从 scroller 读取。
+            this.timelineScrollY = this.timelineScroller.currentOffset().yOffset;
+            this.recalcCapsuleFade();
+          })
+          .onAreaChange((oldValue: Area, newValue: Area) => {
+            this.timelineListH = Number(newValue.height);
+            this.recalcCapsuleFade();
+          })
         }
       }
       .width('100%')
@@ -4166,11 +4222,21 @@ struct Index {
           // 设置：独立页
           this.SettingsView()
         }
-        this.BottomNav()
+        if (this.navTab !== 0) {
+          this.BottomNav()
+        }
       }
       .width('100%')
       .height('100%')
       .backgroundColor(this.pageBgColor())
+
+      // 时间线页：导航栏作为底层浮层，列表视口向下延伸，胶囊滚到导航栏背后才淡出消失。
+      if (this.navTab === 0) {
+        Column() {
+          this.BottomNav()
+        }
+        .width('100%')
+      }
 
       // 新建输入行：贴底浮层，键盘弹起时随键盘上浮（RESIZE 模式）
       if (this.showDock) {
