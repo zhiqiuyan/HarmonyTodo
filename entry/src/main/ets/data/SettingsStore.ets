@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { AppSettings, MODE_SYSTEM, SORT_CREATED } from '../model/AppSettings';
+import { AppSettings, BGI_DIAGONAL, BGI_GRID, BGI_NONE, BGI_WAVE, MODE_SYSTEM, SORT_CREATED } from '../model/AppSettings';
 import { PrefStore } from './PrefStore';
 
 const KEY_DEFAULT_QUADRANT: string = 'set_default_quadrant';
@@ -35,8 +35,9 @@ export class SettingsStore {
     next.widgetLines = lines >= 1 && lines <= 8 ? lines : 3;
     const bgMode: number = PrefStore.getNumber(KEY_BG_MODE, 0);
     next.bgMode = bgMode >= 0 && bgMode <= 3 ? bgMode : 0;
-    const bgImage: number = PrefStore.getNumber(KEY_BG_IMAGE, 0);
-    next.bgImage = bgImage >= 0 && bgImage <= 8 ? bgImage : 0;
+    const bgImage: number = PrefStore.getNumber(KEY_BG_IMAGE, BGI_NONE);
+    // 旧版纸纹/星点/方格等已下线，历史值统一回落到「无」；网格(key=2)保留为发丝网格
+    next.bgImage = bgImage === BGI_WAVE || bgImage === BGI_DIAGONAL || bgImage === BGI_GRID ? bgImage : BGI_NONE;
     next.bgCustomPath = PrefStore.getString(KEY_BG_CUSTOM, '');
     next.handedEnabled = PrefStore.getBool(KEY_HANDED, true);
     const capsuleAlpha: number = PrefStore.getNumber(KEY_CAPSULE_ALPHA, 30);

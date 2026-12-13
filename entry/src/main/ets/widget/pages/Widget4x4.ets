@@ -32,16 +32,11 @@ struct Widget4x4 {
   @LocalStorageProp('bgKey') bgKey: number = 0;
   @LocalStorageProp('imgSrc') imgSrc: string = '';
 
-  /** 内置底纹 key → 资源；0 表示无底纹 */
+  /** 内置底纹 key → 资源：2 发丝网格 / 3 柔波 / 5 斜纹；0 或其他旧值表示无底纹 */
   private builtinBg(): Resource | undefined {
-    if (this.bgKey === 1) return $r('app.media.bg_paper');
     if (this.bgKey === 2) return $r('app.media.bg_grid');
     if (this.bgKey === 3) return $r('app.media.bg_wave');
-    if (this.bgKey === 4) return $r('app.media.bg_dots');
     if (this.bgKey === 5) return $r('app.media.bg_diagonal');
-    if (this.bgKey === 6) return $r('app.media.bg_check');
-    if (this.bgKey === 7) return $r('app.media.bg_cloud');
-    if (this.bgKey === 8) return $r('app.media.bg_ripple');
     return undefined;
   }
 
@@ -120,16 +115,9 @@ struct Widget4x4 {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
       } else {
-        Column() {
-          Text('空')
-            .fontSize(9)
-            .fontColor($r('app.color.muted'))
-            .opacity(0.7)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
+        Column()
+          .width('100%')
+          .layoutWeight(1)
       }
     }
     .layoutWeight(1)

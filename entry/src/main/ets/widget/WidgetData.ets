@@ -43,7 +43,7 @@ export class WidgetPayload {
   /** 每日一言（与主界面一致） */
   quoteText: string = '';
   updatedText: string = '';
-  /** 背景：内置底纹 key（0 无 / 1-8 对应 bg_paper..bg_ripple） */
+  /** 背景：内置底纹 key（0 无 / 2 发丝网格 / 3 柔波 / 5 斜纹；旧值由 SettingsStore 回落为 0） */
   bgKey: number = 0;
   /** 背景图标识：有自定义图片时为 'widgetBg'，卡片端据此从 formImages 取图 */
   imgSrc: string = '';

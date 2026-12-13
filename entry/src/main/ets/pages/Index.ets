@@ -9,7 +9,7 @@ import { QuadrantMeta, QUADRANTS, TaskItem, Q1, Q2 } from '../model/TaskItem';
 import { Account } from '../model/Account';
 import { dailyQuote, QuoteItem } from '../model/Quote';
 import {
-  AppSettings, BG_IMAGE_OPTIONS, COLOR_MODE_OPTIONS,
+  AppSettings, BG_IMAGE_OPTIONS, BGI_DIAGONAL, BGI_GRID, BGI_WAVE, COLOR_MODE_OPTIONS,
   MODE_DARK, MODE_LIGHT, MODE_SYSTEM, SORT_OPTIONS, SettingOption
 } from '../model/AppSettings';
 import { TaskRepository } from '../data/TaskRepository';
@@ -24,7 +24,7 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.0';
+const APP_VERSION: string = '2.0.1';
 /** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
@@ -1116,29 +1116,14 @@ struct Index {
     if (this.settings.bgCustomPath.length > 0) {
       return this.settings.bgCustomPath;
     }
-    if (this.settings.bgImage === 1) {
-      return $r('app.media.bg_paper');
-    }
-    if (this.settings.bgImage === 2) {
-      return $r('app.media.bg_grid');
-    }
-    if (this.settings.bgImage === 3) {
+    if (this.settings.bgImage === BGI_WAVE) {
       return $r('app.media.bg_wave');
     }
-    if (this.settings.bgImage === 4) {
-      return $r('app.media.bg_dots');
-    }
-    if (this.settings.bgImage === 5) {
+    if (this.settings.bgImage === BGI_DIAGONAL) {
       return $r('app.media.bg_diagonal');
     }
-    if (this.settings.bgImage === 6) {
-      return $r('app.media.bg_check');
-    }
-    if (this.settings.bgImage === 7) {
-      return $r('app.media.bg_cloud');
-    }
-    if (this.settings.bgImage === 8) {
-      return $r('app.media.bg_ripple');
+    if (this.settings.bgImage === BGI_GRID) {
+      return $r('app.media.bg_grid');
     }
     return $r('app.media.bg_none');
   }
@@ -1676,12 +1661,12 @@ struct Index {
   /* ==================== 视图 ==================== */
 
   /**
-   * v3 时间轴页头：仅「时间轴」标题 + 每日一言，统计胶囊已按要求移除。
+   * v3 时间线页头：仅「时间线」标题 + 每日一言，统计胶囊已按要求移除。
    */
   @Builder
   Header() {
     Column() {
-      Text('时间轴')
+      Text('时间线')
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.fg'))
@@ -1713,7 +1698,7 @@ struct Index {
         .margin({ top: 8, bottom: 16 })
 
         Column() {
-          Text('时间轴 · ' + (this.timelineFilter === 0
+          Text('时间线 · ' + (this.timelineFilter === 0
             ? '全部象限' : this.quadrantShort(this.timelineFilter)))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
@@ -3615,34 +3600,28 @@ struct Index {
   @Builder
   SettingsGroupMenu() {
     Column({ space: 12 }) {
-      this.SettingsGroupRow(0, '通用', '背景图片 · 外观 · 字号', $r('sys.symbol.gearshape'))
-      this.SettingsGroupRow(1, '偏好', '排序 · 默认象限 · 握姿 · 卡片 · 恢复', $r('sys.symbol.square_grid_2x2'))
-      this.SettingsGroupRow(2, '同步', '文件备份 · 本机日历 · 清理', $r('sys.symbol.checkmark_circle'))
-      this.SettingsGroupRow(3, '关于', '版本 · 应用 · 系统 · 仓库', $r('sys.symbol.clock'))
+      this.SettingsGroupRow(0, '通用', $r('sys.symbol.gearshape'))
+      this.SettingsGroupRow(1, '偏好', $r('sys.symbol.square_grid_2x2'))
+      this.SettingsGroupRow(2, '同步', $r('sys.symbol.checkmark_circle'))
+      this.SettingsGroupRow(3, '关于', $r('sys.symbol.clock'))
     }
     .width('100%')
     .padding({ top: 8 })
   }
 
-  /** 一级分类单行 */
+  /** 一级分类单行：仅图标 + 名称（副描述已按要求移除） */
   @Builder
-  SettingsGroupRow(group: number, title: string, subtitle: string, icon: Resource) {
+  SettingsGroupRow(group: number, title: string, icon: Resource) {
     Row() {
       SymbolGlyph(icon)
         .fontSize(22)
         .fontColor([$r('app.color.fg')])
         .margin({ right: 14 })
-      Column({ space: 4 }) {
-        Text(title)
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.fg'))
-        Text(subtitle)
-          .fontSize(11)
-          .fontColor($r('app.color.muted'))
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      Text(title)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.fg'))
+        .layoutWeight(1)
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(16)
         .fontColor([$r('app.color.muted')])

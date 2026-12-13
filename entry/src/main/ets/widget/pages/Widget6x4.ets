@@ -1,7 +1,7 @@
 /**
  * 6*4 桌面卡片（大卡片）
  * 与主界面保持同一套视觉：顶栏为每日一言 + 今日完成；
- * 四象限格 = 象限全名（加粗）+ 数量 + 任务行（勾选框样式），空态保留简短提示。
+ * 四象限格 = 象限全名（加粗）+ 数量 + 任务行（勾选框样式），空态留白。
  * （HarmonyOS 卡片尺寸枚举没有 4*6，宽幅档位即 6*4。）
  */
 let storage6x4: LocalStorage = new LocalStorage();
@@ -37,16 +37,11 @@ struct Widget6x4 {
   @LocalStorageProp('bgKey') bgKey: number = 0;
   @LocalStorageProp('imgSrc') imgSrc: string = '';
 
-  /** 内置底纹 key → 资源；0 表示无底纹 */
+  /** 内置底纹 key → 资源：2 发丝网格 / 3 柔波 / 5 斜纹；0 或其他旧值表示无底纹 */
   private builtinBg(): Resource | undefined {
-    if (this.bgKey === 1) return $r('app.media.bg_paper');
     if (this.bgKey === 2) return $r('app.media.bg_grid');
     if (this.bgKey === 3) return $r('app.media.bg_wave');
-    if (this.bgKey === 4) return $r('app.media.bg_dots');
     if (this.bgKey === 5) return $r('app.media.bg_diagonal');
-    if (this.bgKey === 6) return $r('app.media.bg_check');
-    if (this.bgKey === 7) return $r('app.media.bg_cloud');
-    if (this.bgKey === 8) return $r('app.media.bg_ripple');
     return undefined;
   }
 
@@ -64,11 +59,6 @@ struct Widget6x4 {
 
   private countOf(key: number): number {
     return key === 1 ? this.q1 : key === 2 ? this.q2 : key === 3 ? this.q3 : this.q4;
-  }
-
-  private hintOf(key: number): string {
-    return key === 1 ? '立刻做完，尽量清空' : key === 2 ? '主战场，预约进日历' :
-      key === 3 ? '委托 / 缩短 / 批量处理' : '删掉，或只在闲时碰';
   }
 
   private open(): void {
@@ -117,7 +107,7 @@ struct Widget6x4 {
     .width('100%')
   }
 
-  /** 象限格：头部 = 加粗象限全名 + 数量；空态保留简短提示 */
+  /** 象限格：头部 = 加粗象限全名 + 数量；空态留白，不再显示描述文字 */
   @Builder
   Cell(key: number, title: string) {
     Column() {
@@ -147,18 +137,9 @@ struct Widget6x4 {
         .alignItems(HorizontalAlign.Start)
         .margin({ top: 5 })
       } else {
-        Column() {
-          Text(this.hintOf(key))
-            .fontSize(10)
-            .fontColor($r('app.color.muted'))
-            .textAlign(TextAlign.Center)
-            .opacity(0.8)
-            .maxLines(2)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
+        Column()
+          .width('100%')
+          .layoutWeight(1)
       }
     }
     .layoutWeight(1)

@@ -19,16 +19,11 @@ export const BG_WARM: number = 1;
 export const BG_COOL: number = 2;
 export const BG_MINT: number = 3;
 
-/** 背景图片：0 无（纯色）/ 1 纸纹 / 2 网格 / 3 柔波 / 4 星点 / 5 斜纹 / 6 方格 / 7 云雾 / 8 涟漪 */
+/** 内置底纹：0 无（纯色）/ 2 发丝网格 / 3 柔波 / 5 斜纹。三种底纹各自独立、互不混合。 */
 export const BGI_NONE: number = 0;
-export const BGI_PAPER: number = 1;
 export const BGI_GRID: number = 2;
 export const BGI_WAVE: number = 3;
-export const BGI_DOTS: number = 4;
 export const BGI_DIAGONAL: number = 5;
-export const BGI_CHECK: number = 6;
-export const BGI_CLOUD: number = 7;
-export const BGI_RIPPLE: number = 8;
 
 export class AppSettings {
   /** 新建任务默认落入的象限 */
@@ -43,7 +38,7 @@ export class AppSettings {
   widgetLines: number = 3;
   /** 页面背景：0 默认 / 1 暖米 / 2 冷蓝 / 3 薄荷 */
   bgMode: number = BG_DEFAULT;
-  /** 背景图片：0 无（用纯色）/ 1 纸纹 / 2 网格 / 3 柔波 / 4 星点 / 5 斜纹 / 6 方格 / 7 云雾 / 8 涟漪 */
+  /** 内置底纹：0 无（用纯色）/ 2 发丝网格 / 3 柔波 / 5 斜纹 */
   bgImage: number = BGI_NONE;
   /** 用户自选背景图片路径（应用沙盒内），非空时优先于内置底图 */
   bgCustomPath: string = '';
@@ -103,14 +98,10 @@ export const BG_MODE_OPTIONS: SettingOption[] = [
   new SettingOption(BG_MINT, '薄荷')
 ];
 
+/** 内置底纹选项：三种独立纹理，仅作页面基底不承载语义、互不叠加 */
 export const BG_IMAGE_OPTIONS: SettingOption[] = [
   new SettingOption(BGI_NONE, '无'),
-  new SettingOption(BGI_PAPER, '纸纹'),
-  new SettingOption(BGI_GRID, '网格'),
   new SettingOption(BGI_WAVE, '柔波'),
-  new SettingOption(BGI_DOTS, '星点'),
   new SettingOption(BGI_DIAGONAL, '斜纹'),
-  new SettingOption(BGI_CHECK, '方格'),
-  new SettingOption(BGI_CLOUD, '云雾'),
-  new SettingOption(BGI_RIPPLE, '涟漪')
+  new SettingOption(BGI_GRID, '发丝网格')
 ];
