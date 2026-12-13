@@ -24,7 +24,7 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.2';
+const APP_VERSION: string = '2.0.3';
 /** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
@@ -2312,22 +2312,22 @@ struct Index {
     .margin({ top: 8 })
   }
 
-  /** 归类页待办左滑操作：仅一个正圆形编辑按钮，打开键盘上方输入行 */
+  /** 归类页待办右滑操作：与卡片等高的正圆形删除键（56vp，无描边），走既有确认删除流程 */
   @Builder
   WeekSwipeActions(item: TaskItem) {
     Row() {
       Button() {
-        Text('编辑')
-          .fontSize(11)
-          .fontColor(this.selectedTextColor())
+        SymbolGlyph($r('sys.symbol.ohos_trash'))
+          .fontSize(24)
+          .fontColor([$r('app.color.danger')])
       }
-      .width(44)
-      .height(44)
-      .borderRadius(22)
-      .backgroundColor(this.accentSelectedGlass())
+      .width(56)
+      .height(56)
+      .borderRadius(28)
+      .backgroundColor(this.dangerGlass())
       .backgroundBlurStyle(BlurStyle.Thin)
       .onClick(() => {
-        this.openDockEditor(item);
+        this.confirmDelete(item.id, item.title);
       })
     }
     .padding({ left: 6, right: 6 })
