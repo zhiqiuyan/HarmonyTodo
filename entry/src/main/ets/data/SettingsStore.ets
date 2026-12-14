@@ -12,6 +12,7 @@ const KEY_BG_IMAGE: string = 'set_bg_image';
 const KEY_BG_CUSTOM: string = 'set_bg_custom_path';
 const KEY_HANDED: string = 'set_handed_enabled';
 const KEY_CAPSULE_ALPHA: string = 'set_capsule_alpha';
+const KEY_NEWYEAR_THEME: string = 'set_newyear_theme';
 
 /** 设置仓储：一次读入内存，改动即落盘并保持内存同步 */
 export class SettingsStore {
@@ -42,6 +43,7 @@ export class SettingsStore {
     next.handedEnabled = PrefStore.getBool(KEY_HANDED, true);
     const capsuleAlpha: number = PrefStore.getNumber(KEY_CAPSULE_ALPHA, 30);
     next.capsuleAlpha = capsuleAlpha >= 10 && capsuleAlpha <= 90 ? capsuleAlpha : 30;
+    next.newYearTheme = PrefStore.getBool(KEY_NEWYEAR_THEME, false);
     SettingsStore.settings = next;
     SettingsStore.loaded = true;
   }
@@ -62,5 +64,6 @@ export class SettingsStore {
     await PrefStore.put(KEY_BG_CUSTOM, next.bgCustomPath);
     await PrefStore.put(KEY_HANDED, next.handedEnabled);
     await PrefStore.put(KEY_CAPSULE_ALPHA, next.capsuleAlpha);
+    await PrefStore.put(KEY_NEWYEAR_THEME, next.newYearTheme);
   }
 }

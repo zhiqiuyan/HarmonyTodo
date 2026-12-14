@@ -24,11 +24,57 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.4';
+const APP_VERSION: string = '2.0.5';
 /** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
 const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
 const GLASS_ALPHA: number = 20;
+  /** 元旦装饰彩灯配色：红金蓝绿循环，深浅色下均清晰 */
+const NEWYEAR_BULB_COLORS: string[] = ['#FF3B30', '#FFC107', '#0A84FF', '#34C759', '#FF9500', '#FF2D55'];
+/** 飘雪动画帧间隔（毫秒）与总帧数：40ms × 150 = 6000ms，播完自动停止 */
+const SNOW_TICK_MS: number = 40;
+const SNOW_CYCLE: number = 150;
+/**
+ * 雪花分布表：横向占比(0~1)、字号、相位（0~SNOW_CYCLE，错开下落节奏）、最大不透明度。
+ * 覆盖整屏宽度，避免只落在屏幕左半边。
+ */const SNOW_SEEDS: number[][] = [
+  [0.05, 12, 0, 0.90],
+  [0.14, 9, 62, 0.70],
+  [0.23, 11, 118, 0.85],
+  [0.31, 8, 27, 0.65],
+  [0.39, 13, 91, 0.95],
+  [0.47, 9, 143, 0.72],
+  [0.55, 10, 46, 0.80],
+  [0.63, 12, 104, 0.88],
+  [0.71, 8, 15, 0.62],
+  [0.79, 11, 74, 0.82],
+  [0.87, 9, 129, 0.70],
+  [0.94, 13, 38, 0.92],
+  [0.19, 8, 86, 0.58],
+  [0.68, 9, 111, 0.60]
+];
+
+/**
+ * 彩灯串灯泡：坐标取自参考实现（三个挂钩 0/100/200/300，贝塞尔控制点 y=17，
+ * 每段在 t=0.2/0.5/0.8 各挂一颗，共 9 颗）。
+ * 第一列为横向占比（%），第二列为悬挂深度（vp，同在 0~22 的坐标空间内）。
+ */
+const LIGHT_BULBS: number[][] = [
+  [6.67, 7.6], [16.67, 10.5], [26.67, 8.8],
+  [40.00, 8.8], [50.00, 10.5], [60.00, 7.6],
+  [73.33, 7.6], [83.33, 10.5], [93.33, 8.8]
+];
+
+/**
+ * 彩灯铁丝：由 Canvas 按实测宽度画三段下垂曲线，控制点 y=17；
+ * 灯泡的横坐标与铁丝共用同一套屏幕宽度换算，保证整条线完整贯通。
+ */
+
+/** 彩灯串配色：红金蓝绿循环 */
+const LIGHT_COLORS: string[] = ['#FF3B30', '#FFC107', '#0A84FF', '#34C759'];
+
+/** 彩灯串左右留白（vp）：灯串挂在状态栏下方、横跨整宽，两端各留一点空隙 */
+const LIGHT_INSET: number = 10;
 
 
 /**
@@ -100,6 +146,13 @@ struct Index {
   @State sysLight: boolean = true;
   /** 系统色轮询定时器：仅弹层显示期间运行，隐藏即停避免空转耗电 */
   private sysLightTimer: number = -1;
+  /** 元旦飘雪：每次播放 6 秒（150 帧 × 40ms）后自动停住 */
+  @State snowPhase: number = 0;
+  @State snowVisible: boolean = false;
+  private snowTimer: number = -1;
+  /** 彩灯闪烁相位与雪分离：雪停后彩灯继续闪，不随雪花一起静止 */
+  @State lightPhase: number = 0;
+  private lightTimer: number = -1;
   @State showSettings: boolean = false;
 
   /** 协议与隐私说明：false 时全屏展示首启页，同意前无法使用应用；设置内不再提供查看入口 */
@@ -207,10 +260,14 @@ struct Index {
   @State bottomInset: number = 0;
   /** 全屏高度（vp）：仅在初始化、键盘未弹起时读取一次，背景层固定用它，避免键盘 RESIZE 时背景跟着上移 */
   @State fullScreenHeight: number = 0;
+  /** 全屏宽度（vp）：飘雪按比例分布在整个屏幕宽度上 */
+  @State screenWidth: number = 0;
   /** 软键盘是否弹起：弹起时归零底部留白，让输入行贴住键盘上沿 */
   @State keyboardVisible: boolean = false;
 
   private ctx: common.UIAbilityContext | undefined = undefined;
+  /** 彩灯铁丝画布：按实测宽度绘制完整下垂曲线，避免 Path 组件被裁切 */
+  private lightCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
 
   aboutToAppear(): void {
     // 官方推荐：底部操作栏被键盘遮挡时用压缩模式，内容区高度减去键盘高度
@@ -232,6 +289,9 @@ struct Index {
       clearInterval(this.sysLightTimer);
       this.sysLightTimer = -1;
     }
+    // 停止元旦飘雪与彩灯闪烁定时器，避免页面销毁后空转
+    this.stopSnowfall();
+    this.syncLightTimer(false);
     try {
       if (canIUse('SystemCapability.MultimodalAwareness.Motion')) {
         motion.off('holdingHandChanged', this.holdingHandCallback);
@@ -256,6 +316,10 @@ struct Index {
       await AccountStore.init(context);
       await SettingsStore.init(context);
       this.settings = SettingsStore.current();
+      if (this.settings.newYearTheme) {
+        this.startSnowfall();
+      }
+      this.syncLightTimer(this.settings.newYearTheme);
       await this.loadCustomBg();
       this.handedEnabled = this.settings.handedEnabled;
       if (!this.handedEnabled) {
@@ -316,6 +380,7 @@ struct Index {
       this.bottomInset = this.getUIContext().px2vp(navArea.bottomRect.height);
       // 键盘未弹起时的窗口高度即全屏高度，固定给背景层使用
       this.fullScreenHeight = this.getUIContext().px2vp(win.getWindowProperties().windowRect.height);
+      this.screenWidth = this.getUIContext().px2vp(win.getWindowProperties().windowRect.width);
     } catch (err) {
       this.topInset = 0;
       this.bottomInset = 0;
@@ -1330,6 +1395,58 @@ struct Index {
     this.saveSettings(next, false);
   }
 
+  /** 元旦主题开关：开启即播放一次 6 秒飘雪，之后自动停止；彩灯持续闪烁 */
+  private toggleNewYear(on: boolean): void {
+    const next: AppSettings = this.settings.copy();
+    next.newYearTheme = on;
+    this.saveSettings(next, false);
+    if (on) {
+      this.startSnowfall();
+    } else {
+      this.stopSnowfall();
+    }
+    this.syncLightTimer(on);
+    this.toast(on ? '元旦主题已开启' : '元旦主题已关闭');
+  }
+
+  /** 播放一场 6 秒飘雪：第 150 帧自动停表并隐藏雪花 */
+  private startSnowfall(): void {
+    this.stopSnowfall();
+    this.snowPhase = 0;
+    this.snowVisible = true;
+    this.snowTimer = setInterval(() => {
+      const next: number = this.snowPhase + 1;
+      if (next >= SNOW_CYCLE) {
+        this.snowPhase = SNOW_CYCLE;
+        this.snowVisible = false;
+        this.stopSnowfall();
+      } else {
+        this.snowPhase = next;
+      }
+    }, SNOW_TICK_MS);
+  }
+
+  private stopSnowfall(): void {
+    if (this.snowTimer !== -1) {
+      clearInterval(this.snowTimer);
+      this.snowTimer = -1;
+    }
+  }
+
+  /** 彩灯闪烁独立计时：主题开启期间一直运行，与飘雪是否结束无关 */
+  private syncLightTimer(on: boolean): void {
+    if (on) {
+      if (this.lightTimer === -1) {
+        this.lightTimer = setInterval(() => {
+          this.lightPhase = (this.lightPhase + 1) % 20;
+        }, 160);
+      }
+    } else if (this.lightTimer !== -1) {
+      clearInterval(this.lightTimer);
+      this.lightTimer = -1;
+    }
+  }
+
   /** 打开设置页 */
   private openSettings(): void {
     this.settingsGroup = -1;
@@ -1780,13 +1897,21 @@ struct Index {
   Board() {
     Column({ space: 0 }) {
       Column() {
-        Row({ space: 6 }) {
-          ForEach(QUADRANTS, (meta: QuadrantMeta, index: number) => {
-            this.QuadStatCell(meta)
-          }, (meta: QuadrantMeta) => `quadstat-${meta.key}`)
+        // 首张卡片（象限统计条）与元旦装饰同处一个 Stack：装饰先绘制 → 在卡片下层，被卡片盖住下半身
+        Stack({ alignContent: Alignment.TopStart }) {
+          if (this.settings.newYearTheme) {
+            // 挂件贴在卡片上沿；先绘制 → 在卡片底层
+            this.DecorTimeline()
+          }
+          Row({ space: 6 }) {
+            ForEach(QUADRANTS, (meta: QuadrantMeta, index: number) => {
+              this.QuadStatCell(meta)
+            }, (meta: QuadrantMeta) => `quadstat-${meta.key}`)
+          }
+          .width('100%')
+          .margin({ top: 8, bottom: 16 })
         }
         .width('100%')
-        .margin({ top: 8, bottom: 16 })
 
         Column() {
           Text('时间线 · ' + (this.timelineFilter === 0
@@ -1834,7 +1959,7 @@ struct Index {
           .height('100%')
           .scrollBar(BarState.Off)
           .layoutWeight(1)
-          .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+          .onDidScroll((_scrollOffset: number, scrollState: ScrollState) => {
             // 注意：回调的 scrollOffset 是本帧增量，累计偏移须从 scroller 读取。
             this.timelineScrollY = this.timelineScroller.currentOffset().yOffset;
             this.recalcCapsuleFade();
@@ -2126,7 +2251,6 @@ struct Index {
     .backgroundColor($r('app.color.glass'))
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(28)
-    .border({ width: 1, color: $r('app.color.border') })
     .shadow({ radius: 18, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
   }
 
@@ -2229,23 +2353,27 @@ struct Index {
         .padding({ left: 16, right: 16, bottom: 7 })
 
       // 2×2 粉彩格：与桌面卡片 Cell 同款（全名 + 数量 / 任务行 / 空态）
-      Column({ space: 8 }) {
-        Row({ space: 8 }) {
-          this.MatrixCard(QUADRANTS[0])
-          this.MatrixCard(QUADRANTS[1])
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            this.MatrixCard(QUADRANTS[0])
+            this.MatrixCard(QUADRANTS[1])
+          }
+          .width('100%')
+          .layoutWeight(1)
+          Row({ space: 8 }) {
+            this.MatrixCard(QUADRANTS[2])
+            this.MatrixCard(QUADRANTS[3])
+          }
+          .width('100%')
+          .layoutWeight(1)
         }
         .width('100%')
-        .layoutWeight(1)
-        Row({ space: 8 }) {
-          this.MatrixCard(QUADRANTS[2])
-          this.MatrixCard(QUADRANTS[3])
-        }
-        .width('100%')
-        .layoutWeight(1)
+        .height('100%')
+        .padding({ left: 16, right: 16, bottom: 4 })
       }
       .width('100%')
       .layoutWeight(1)
-      .padding({ left: 16, right: 16, bottom: 4 })
 
       // 卡片底栏：更新时间（同桌面卡片底部）
       Text(this.heroDateLine() + ' 更新')
@@ -2258,7 +2386,6 @@ struct Index {
     }
     .width('100%')
     .layoutWeight(1)
-    .backgroundColor(this.pageBgColor())
   }
 
   /** v3 矩阵单格：与时间线胶囊同款玻璃磨砂 + 象限全名 + 数量 + 任务行 */
@@ -2413,48 +2540,51 @@ struct Index {
       .padding({ top: 12, bottom: 14 })
 
       // v3 负载卡片：标题 + 日/周/月分段 + 柱状图 + 标签
-      Column() {
-        Row() {
-          Text(this.loadGran === 0 ? '日负载' : (this.loadGran === 2 ? '月负载' : '周负载'))
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.fg'))
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
+          Row() {
+            Text(this.loadGran === 0 ? '日负载' : (this.loadGran === 2 ? '月负载' : '周负载'))
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.fg'))
+          }
+          .width('100%')
+
+          this.LoadSeg()
+
+          Row({ space: 8 }) {
+            ForEach(this.loadLabels(), (label: string, i: number) => {
+              Column() {
+                Column()
+                  .width(20)
+                  .height(this.loadBarHeight(i))
+                  .borderRadius(6)
+                  .backgroundColor(this.isLoadPeak(i)
+                    ? $r('app.color.accent') : $r('app.color.accent_soft'))
+                Text(label)
+                  .fontSize(9)
+                  .fontColor(this.isLoadPeak(i)
+                    ? $r('app.color.accent') : $r('app.color.muted'))
+                  .margin({ top: 6 })
+              }
+              .layoutWeight(1)
+              .height('100%')
+              .justifyContent(FlexAlign.End)
+            }, (label: string, i: number) => `loadbar-${label}-${i}`)
+          }
+          .width('100%')
+          .height(110)
+          .margin({ top: 14 })
         }
         .width('100%')
-
-        this.LoadSeg()
-
-        Row({ space: 8 }) {
-          ForEach(this.loadLabels(), (label: string, i: number) => {
-            Column() {
-              Column()
-                .width(20)
-                .height(this.loadBarHeight(i))
-                .borderRadius(6)
-                .backgroundColor(this.isLoadPeak(i)
-                  ? $r('app.color.accent') : $r('app.color.accent_soft'))
-              Text(label)
-                .fontSize(9)
-                .fontColor(this.isLoadPeak(i)
-                  ? $r('app.color.accent') : $r('app.color.muted'))
-                .margin({ top: 6 })
-            }
-            .layoutWeight(1)
-            .height('100%')
-            .justifyContent(FlexAlign.End)
-          }, (label: string, i: number) => `loadbar-${label}-${i}`)
-        }
-        .width('100%')
-        .height(110)
-        .margin({ top: 14 })
+        .padding({ left: 12, right: 12, top: 14, bottom: 14 })
+        .backgroundColor($r('app.color.glass'))
+        .backgroundBlurStyle(BlurStyle.Thin)
+        .borderRadius(14)
+        .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
+        .margin({ bottom: 18 })
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: 14, bottom: 14 })
-      .margin({ bottom: 18 })
-      .backgroundColor($r('app.color.glass'))
-      .backgroundBlurStyle(BlurStyle.Thin)
-      .borderRadius(14)
-      .shadow({ radius: 8, color: $r('app.color.shadow'), offsetX: 0, offsetY: 2 })
 
       Text('按象限筛选')
         .fontSize(14)
@@ -3864,6 +3994,37 @@ struct Index {
             .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
 
+            this.GroupTitle('节日装饰')
+            Column() {
+              Row() {
+                Column({ space: 4 }) {
+                  Text('元旦主题')
+                    .fontSize(14)
+                    .fontColor($r('app.color.fg'))
+                  Text('开启后四个页面顶部显示彩灯与「2027」新年装饰')
+                    .fontSize(10)
+                    .fontColor($r('app.color.muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.settings.newYearTheme })
+                  .selectedColor($r('app.color.danger'))
+                  .onChange((isOn: boolean) => {
+                    this.toggleNewYear(isOn);
+                  })
+              }
+              .width('100%')
+              .padding({ top: 10, bottom: 10 })
+
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
+
             }
 
             if (this.settingsGroup === 1) {
@@ -4177,6 +4338,317 @@ struct Index {
       .backgroundColor(this.pageBgColor())
   }
 
+  /**
+   * 卡通糖霜雪人：白身红围巾黑礼帽，轻微摇摆。s 为总高，可复用任意尺寸。
+   */
+  @Builder
+  GlyphSnowman(s: number) {
+    Stack() {
+      Circle({ width: s * 0.64, height: s * 0.64 })
+        .fill('#FFFFFF')
+        .stroke('#DDE2E9')
+        .strokeWidth(1)
+        .offset({ y: s * 0.18 })
+      Circle({ width: s * 0.46, height: s * 0.46 })
+        .fill('#FFFFFF')
+        .stroke('#DDE2E9')
+        .strokeWidth(1)
+        .offset({ y: -s * 0.14 })
+      Row()
+        .width(s * 0.54)
+        .height(s * 0.07)
+        .backgroundColor('#2B2F36')
+        .borderRadius(s * 0.035)
+        .offset({ y: -s * 0.355 })
+      Row()
+        .width(s * 0.34)
+        .height(s * 0.17)
+        .backgroundColor('#2B2F36')
+        .borderRadius(s * 0.03)
+        .offset({ y: -s * 0.46 })
+      Circle({ width: s * 0.07, height: s * 0.07 })
+        .fill('#2B2F36')
+        .offset({ x: -s * 0.09, y: -s * 0.17 })
+      Circle({ width: s * 0.07, height: s * 0.07 })
+        .fill('#2B2F36')
+        .offset({ x: s * 0.09, y: -s * 0.17 })
+      Path()
+        .commands(`M0 0 L${s * 0.17} ${s * 0.05} L0 ${s * 0.1} Z`)
+        .fill('#F5A623')
+        .offset({ y: -s * 0.08 })
+      Row()
+        .width(s * 0.5)
+        .height(s * 0.09)
+        .backgroundColor('#E8352C')
+        .borderRadius(s * 0.045)
+        .offset({ y: s * 0.03 })
+      Circle({ width: s * 0.06, height: s * 0.06 })
+        .fill('#8B5E3C')
+        .offset({ y: s * 0.21 })
+      Circle({ width: s * 0.06, height: s * 0.06 })
+        .fill('#8B5E3C')
+        .offset({ y: s * 0.34 })
+    }
+    .width(s)
+    .height(s * 1.1)
+    .rotate({ angle: this.snowPhase % 68 < 34 ? -4 : 4, centerX: s / 2, centerY: s * 0.55 })
+    .animation({ duration: 1800, curve: Curve.EaseInOut })
+  }
+
+  /** 卡通姜饼屋：棕色糖霜屋身、白雪屋顶、暖黄窗，轻微晃动 */
+  @Builder
+  GlyphGingerHouse(s: number) {
+    Stack() {
+      Row()
+        .width(s * 0.72)
+        .height(s * 0.5)
+        .backgroundColor('#C98B5A')
+        .borderRadius(s * 0.05)
+        .offset({ y: s * 0.16 })
+      Path()
+        .commands(`M0 ${s * 0.26} L${s * 0.45} 0 L${s * 0.9} ${s * 0.26} Z`)
+        .fill('#FFFFFF')
+        .stroke('#E4E8EE')
+        .strokeWidth(1)
+        .offset({ y: -s * 0.08 })
+      Row()
+        .width(s * 0.16)
+        .height(s * 0.22)
+        .backgroundColor('#7B4B2A')
+        .borderRadius({ topLeft: s * 0.07, topRight: s * 0.07 })
+        .offset({ y: s * 0.3 })
+      Circle({ width: s * 0.11, height: s * 0.11 })
+        .fill('#FFE08A')
+        .offset({ x: -s * 0.18, y: s * 0.12 })
+      Circle({ width: s * 0.11, height: s * 0.11 })
+        .fill('#FFE08A')
+        .offset({ x: s * 0.18, y: s * 0.12 })
+    }
+    .width(s)
+    .height(s * 0.8)
+    .rotate({ angle: this.snowPhase % 76 < 38 ? -3 : 3, centerX: s / 2, centerY: s * 0.45 })
+    .animation({ duration: 2000, curve: Curve.EaseInOut })
+  }
+
+  /** 卡通冬青：三片绿叶 + 红果，轻轻摆动 */
+  @Builder
+  GlyphHolly(s: number) {
+    Stack() {
+      Ellipse({ width: s * 0.52, height: s * 0.22 })
+        .fill('#2E7D32')
+        .rotate({ angle: -38 })
+        .offset({ x: -s * 0.16, y: -s * 0.04 })
+      Ellipse({ width: s * 0.52, height: s * 0.22 })
+        .fill('#2E7D32')
+        .rotate({ angle: 38 })
+        .offset({ x: s * 0.16, y: -s * 0.04 })
+      Ellipse({ width: s * 0.48, height: s * 0.2 })
+        .fill('#388E3C')
+        .offset({ y: s * 0.1 })
+      Circle({ width: s * 0.17, height: s * 0.17 })
+        .fill('#E8352C')
+        .offset({ x: -s * 0.11, y: s * 0.08 })
+      Circle({ width: s * 0.17, height: s * 0.17 })
+        .fill('#E8352C')
+        .offset({ x: s * 0.11, y: s * 0.08 })
+      Circle({ width: s * 0.15, height: s * 0.15 })
+        .fill('#D32F2F')
+        .offset({ y: -s * 0.05 })
+    }
+    .width(s)
+    .height(s)
+    .rotate({ angle: this.snowPhase % 64 < 32 ? -6 : 6, centerX: s / 2, centerY: s * 0.2 })
+    .animation({ duration: 1600, curve: Curve.EaseInOut })
+  }
+
+  /** 卡通挂球：金盖红球，轻微摆动 */
+  @Builder
+  GlyphBauble(s: number) {
+    Column({ space: 0 }) {
+      Row()
+        .width(1)
+        .height(s * 0.18)
+        .backgroundColor('#B9BDC4')
+      Row()
+        .width(s * 0.24)
+        .height(s * 0.06)
+        .backgroundColor('#F5C518')
+        .borderRadius(s * 0.02)
+      Stack() {
+        Circle({ width: s * 0.6, height: s * 0.6 })
+          .fill('#E8352C')
+          .stroke('#C6281F')
+          .strokeWidth(1)
+        Circle({ width: s * 0.12, height: s * 0.12 })
+          .fill('#FFFFFF')
+          .opacity(0.55)
+          .offset({ x: -s * 0.14, y: -s * 0.14 })
+      }
+      .width(s * 0.6)
+      .height(s * 0.6)
+    }
+    .alignItems(HorizontalAlign.Center)
+    .rotate({ angle: this.snowPhase % 72 < 36 ? -5 : 5, centerX: s * 0.3, centerY: 0 })
+    .animation({ duration: 1900, curve: Curve.EaseInOut })
+  }
+
+  /** 单场飘雪进度（0~1）：不同雪花速度略有差异，6 秒结束时统一落到屏幕外 */
+  private snowT(phase0: number): number {
+    const speed: number = 0.85 + (phase0 % 30) / 100;
+    return Math.min(1, this.snowPhase / SNOW_CYCLE * speed);
+  }
+
+  /** 雪花纵向位置：从屏幕上方 20vp 落到屏幕下方 20vp，6 秒结束停在屏外 */
+  private snowY(phase0: number): number {
+    const h: number = this.fullScreenHeight > 0 ? this.fullScreenHeight : 800;
+    return this.snowT(phase0) * (h + 40) - 20;
+  }
+
+  /** 雪花横向位置：按屏宽比例分布，轻微飘摆，不会飘出边界 */
+  private snowX(pct: number, phase0: number): number {
+    const w: number = this.screenWidth > 0 ? this.screenWidth : 360;
+    const sway: number = 3 * Math.sin(this.snowPhase * 0.12 + phase0 * 0.13);
+    return Math.max(0, Math.min(w - 12, w * pct + sway));
+  }
+
+  /** 雪花不透明度：上下两端淡入淡出，6 秒结束统一归零 */
+  private snowOpacity(phase0: number, maxOpacity: number): number {
+    const t: number = this.snowT(phase0);
+    const edge: number = Math.min(t, 1 - t) / 0.12;
+    return maxOpacity * Math.max(0, Math.min(1, edge));
+  }
+
+  /** 全屏飘雪：铺满整个屏幕宽度与高度，独立浮层不占布局空间、不拦截触摸 */
+  @Builder
+  SnowLayer() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(SNOW_SEEDS, (seed: number[], idx: number) => {
+        Text('❄')
+          .fontSize(seed[1])
+          .fontColor('#8EC9FF')
+          .position({ x: this.snowX(seed[0], seed[2]), y: this.snowY(seed[2]) })
+          .opacity(this.snowOpacity(seed[2], seed[3]))
+      }, (seed: number[], idx: number) => `snow-${idx}`)
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  /** 彩灯闪烁：独立 160ms 相位，错开明灭；雪停后仍继续闪 */
+  private lightAlpha(i: number): number {
+    return Math.floor((this.lightPhase + i * 3) / 4) % 2 === 0 ? 1 : 0.45;
+  }
+
+  /** 彩灯串横向可用宽度：整屏减去两端留白 */
+  private lightWidth(): number {
+    return (this.screenWidth > 0 ? this.screenWidth : 360) - LIGHT_INSET * 2;
+  }
+
+  /** 灯泡横向中心：按占比换算成 vp（整宽铺开） */
+  private lightX(pct: number): number {
+    return LIGHT_INSET + this.lightWidth() * pct / 100;
+  }
+
+  /**
+   * 铁丝：用 Canvas 按实测宽度画三段二次贝塞尔下垂线。
+   * 之前用 Path 组件时坐标空间 / 组件尺寸不一致，真机上只显示一段；Canvas 直接按 vp 坐标落笔，
+   * 两端与灯泡位置用同一套 screenWidth 计算，整条线完整贯通。
+   */
+  private drawLightWire(w: number): void {
+    if (w <= LIGHT_INSET * 2) {
+      return;
+    }
+    const c: CanvasRenderingContext2D = this.lightCtx;
+    c.clearRect(0, 0, w, 24);
+    const left: number = LIGHT_INSET;
+    const seg: number = (w - LIGHT_INSET * 2) / 3;
+    c.beginPath();
+    c.moveTo(left, 3);
+    c.quadraticCurveTo(left + seg * 0.5, 17, left + seg, 5);
+    c.quadraticCurveTo(left + seg * 1.5, 17, left + seg * 2, 3);
+    c.quadraticCurveTo(left + seg * 2.5, 17, left + seg * 3, 5);
+    c.strokeStyle = '#9BA1A9';
+    c.lineWidth = 1.6;
+    c.stroke();
+  }
+
+  /**
+   * 彩灯串：一条下垂铁丝 + 9 颗灯泡，横跨整宽挂在状态栏下方（页头之前）。
+   * 作为独立浮层挂在外层 Stack：不占布局、不改变任何页面的排布；命中测试透传，不挡点击。
+   */
+  @Builder
+  DecorLights() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 铁丝：Canvas 按实测宽度绘制，三段曲线首尾相接，不会再缺一段
+      Canvas(this.lightCtx)
+        .width('100%')
+        .height(24)
+        .onReady(() => {
+          this.drawLightWire(this.screenWidth);
+        })
+        .onAreaChange((_: Area, newValue: Area) => {
+          this.drawLightWire(Number(newValue.width));
+        })
+
+      ForEach(LIGHT_BULBS, (b: number[], idx: number) => {
+        // 灯泡：三层同心圆做光晕（不用 shadow，避免出现外接方框），最内层是玻璃泡 + 高光
+        Stack({ alignContent: Alignment.TopStart }) {
+          Circle({ width: 15, height: 15 })
+            .fill(LIGHT_COLORS[idx % 4])
+            .opacity(0.12 * this.lightAlpha(idx))
+          Circle({ width: 12, height: 12 })
+            .fill(LIGHT_COLORS[idx % 4])
+            .opacity(0.2 * this.lightAlpha(idx))
+            .margin({ left: 1.5, top: 1.5 })
+          Circle({ width: 9, height: 9 })
+            .fill(LIGHT_COLORS[idx % 4])
+            .opacity(this.lightAlpha(idx))
+            .margin({ left: 3, top: 3 })
+          Circle({ width: 2.4, height: 2.4 })
+            .fill('#FFFFFF')
+            .opacity(0.8)
+            .margin({ left: 5, top: 4.6 })
+        }
+        .width(15)
+        .height(15)
+        .position({ x: this.lightX(b[0]) - 7.5, y: b[1] - 3 })
+      }, (b: number[], idx: number) => `light-${idx}`)
+    }
+    .width('100%')
+    .height(24)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  /**
+   * 时间线页元旦装饰：雪人 + 冬青从首张卡片（四象限统计条）的上沿探出。
+   * 三条硬约束：
+   * 1) 绝不占空间——容器高度固定 88vp，与「卡片 64 + 上下留白」完全一致，Stack 尺寸仍由卡片决定，
+   *    卡片位置、列表高度、胶囊滚动位置都不受影响（之前用 height('100%') 把 Stack 撑满，挤掉了列表）；
+   * 2) 在卡片底层——作为 Stack 的第一个子节点先绘制，下半身被卡片压住，上半身从卡片上沿露出来；
+   * 3) 不拦截触摸——hitTestBehavior 透传，点击照常落到卡片上。
+   * offset.y 为负即「往上顶」：值越小露在卡片上沿之外的部分越多。
+   */
+  @Builder
+  DecorTimeline() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        this.GlyphSnowman(40)
+      }
+      .margin({ right: 14 })
+      .offset({ y: -18 })
+
+      Column() {
+        this.GlyphHolly(24)
+      }
+      .margin({ right: 70 })
+      .offset({ y: -12 })
+    }
+    .width('100%')
+    .height(88)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
   build() {
     // 外层只放背景：不设 inset padding，并扩展到上下安全区，避免状态栏/底部导航条留白。
     Stack({ alignContent: Alignment.TopStart }) {
@@ -4194,6 +4666,12 @@ struct Index {
           .objectFit(ImageFit.Cover)
           .draggable(false)
       }
+      // 元旦主题：全屏飘雪浮层，放在内容层之下 → 雪花从胶囊、导航栏的玻璃后方飘过，
+      // 不占布局空间、不拦截触摸（内容层背景已改为透明，底色统一由最外层铺）
+      if (this.settings.newYearTheme && this.snowVisible) {
+        this.SnowLayer()
+      }
+
       Stack({ alignContent: Alignment.BottomStart }) {
       Column() {
         if (this.navTab === 0) {
@@ -4228,7 +4706,6 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.pageBgColor())
 
       // 时间线页：导航栏作为底层浮层，列表视口向下延伸，胶囊滚到导航栏背后才淡出消失。
       if (this.navTab === 0) {
@@ -4261,12 +4738,22 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(this.pageBgColor())
       // 键盘弹起时移除 BOTTOM 扩展：否则内容被延伸到键盘区域，
       // 抵消 RESIZE 压缩，导致底部归类键落到键盘下方被遮挡。
       .expandSafeArea([SafeAreaType.SYSTEM],
         this.keyboardVisible ? [SafeAreaEdge.TOP] : [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       .padding({ top: this.topInset, bottom: this.keyboardVisible ? 0 : this.bottomInset })
+
+      // 元旦彩灯串：独立浮层直接挂在状态栏下方、页头之上（三个内容页通用）。
+      // 不占布局空间、不改动任何页面排布；命中透传，点击照常落到下面的内容上。
+      if (this.settings.newYearTheme && this.navTab !== 3 && !this.showEditor && this.agreed) {
+        Column() {
+          this.DecorLights()
+        }
+        .width('100%')
+        .margin({ top: this.topInset - 6 })
+        .hitTestBehavior(HitTestMode.None)
+      }
 
       this.DatePickerSheet()
     }

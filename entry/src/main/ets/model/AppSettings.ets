@@ -46,6 +46,8 @@ export class AppSettings {
   handedEnabled: boolean = true;
   /** 时间线胶囊不透明度：10-90（百分比），越低越透，配合玻璃模糊 */
   capsuleAlpha: number = 30;
+  /** 元旦主题：开启后四个页签顶部显示彩灯/雪花/2027 装饰 */
+  newYearTheme: boolean = false;
 
   copy(): AppSettings {
     const next: AppSettings = new AppSettings();
@@ -59,6 +61,7 @@ export class AppSettings {
     next.bgCustomPath = this.bgCustomPath;
     next.handedEnabled = this.handedEnabled;
     next.capsuleAlpha = this.capsuleAlpha;
+    next.newYearTheme = this.newYearTheme;
     return next;
   }
 }
