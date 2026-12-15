@@ -4,13 +4,22 @@
  */
 let storage4x4: LocalStorage = new LocalStorage();
 
+/** 卡片消息参数：字段显式声明，router 场景全部留空，message 场景填 type/id/q */
+interface CardParams4x4 {
+  type?: string;
+  id?: string;
+  q?: string;
+}
+
 interface CardAction4x4 {
   action: string;
   abilityName: string;
-  params: Record<string, string>;
+  params: CardParams4x4;
 }
 
 interface WTask4x4 {
+  i: number;
+  q: number;
   t: string;
   o: boolean;
   d: string;
@@ -67,15 +76,35 @@ struct Widget4x4 {
     postCardAction(this, action);
   }
 
+  /** 勾选完成：postCardAction(message) → EntryFormAbility.onFormEvent */
+  private complete(item: WTask4x4): void {
+    const action: CardAction4x4 = {
+      action: 'message',
+      abilityName: 'EntryFormAbility',
+      params: { type: 'done', id: `${item.i}`, q: `${item.q}` }
+    };
+    postCardAction(this, action);
+  }
+
   @Builder
   TaskLine(item: WTask4x4) {
-    Row({ space: 4 }) {
-      Row()
-        .width(3)
-        .height(3)
-        .borderRadius(2)
-        .backgroundColor($r('app.color.muted'))
-        .opacity(0.7)
+    Row({ space: 3 }) {
+      // 点击热区扩到 22vp，视觉圆环保持 9vp；解决小卡片上圆圈难点中。
+      // ArkTS 卡片不支持拖拽，这里只承担“点一下完成”。
+      Stack() {
+        Stack()
+          .width(9)
+          .height(9)
+          .borderRadius(5)
+          .border({ width: 1, color: $r('app.color.border') })
+      }
+      .width(22)
+      .height(22)
+      .onClick(() => {
+        this.complete(item);
+      })
+
+      // 标题只负责打开应用，避免与左侧“完成”热区抢同一点击。
       Text(item.t)
         .fontSize(9)
         .fontColor(item.o ? $r('app.color.danger') : $r('app.color.fg'))
@@ -83,6 +112,9 @@ struct Widget4x4 {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
+        .onClick(() => {
+          this.open();
+        })
     }
     .width('100%')
   }
@@ -109,7 +141,7 @@ struct Widget4x4 {
         Column({ space: 2 }) {
           ForEach(this.tasksOf(key), (item: WTask4x4, idx: number) => {
             this.TaskLine(item)
-          }, (item: WTask4x4) => `${key}-${item.t}`)
+          }, (item: WTask4x4) => `${key}-${item.i}`)
         }
         .width('100%')
         .layoutWeight(1)

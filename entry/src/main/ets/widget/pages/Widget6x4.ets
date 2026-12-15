@@ -6,13 +6,22 @@
  */
 let storage6x4: LocalStorage = new LocalStorage();
 
+/** 卡片消息参数：字段显式声明，router 场景全部留空，message 场景填 type/id/q */
+interface CardParams6x4 {
+  type?: string;
+  id?: string;
+  q?: string;
+}
+
 interface CardAction6x4 {
   action: string;
   abilityName: string;
-  params: Record<string, string>;
+  params: CardParams6x4;
 }
 
 interface WTask6x4 {
+  i: number;
+  q: number;
   t: string;
   o: boolean;
   d: string;
@@ -70,26 +79,44 @@ struct Widget6x4 {
     postCardAction(this, action);
   }
 
-  /** 任务行：与主界面 TaskCard 同款勾选框 + 标题 + 到期标签 */
+  /** 卡片内勾选完成：postCardAction message 事件，交 onFormEvent 写库并回推刷新 */
+  private complete(item: WTask6x4): void {
+    const action: CardAction6x4 = {
+      action: 'message',
+      abilityName: 'EntryFormAbility',
+      params: { type: 'done', id: `${item.i}`, q: `${item.q}` }
+    };
+    postCardAction(this, action);
+  }
+
+  /** 任务行：左侧大热区勾选完成；标题只负责打开应用，避免点击互相抢 */
   @Builder
   TaskLine(item: WTask6x4) {
-    Row({ space: 5 }) {
+    Row({ space: 4 }) {
+      // 点击热区扩到 28vp，视觉圆环保持 14vp；卡片不支持拖拽，只做点击完成。
       Stack() {
-        if (item.o) {
-          Text('!')
-            .fontSize(9)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.danger'))
+        Stack() {
+          if (item.o) {
+            Text('!')
+              .fontSize(9)
+              .fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.danger'))
+          }
         }
+        .width(14)
+        .height(14)
+        .borderRadius(7)
+        .border({
+          width: 1.5,
+          color: item.o ? $r('app.color.danger') : $r('app.color.border')
+        })
+        .margin({ top: 1 })
       }
-      .width(12)
-      .height(12)
-      .borderRadius(6)
-      .border({
-        width: 1.5,
-        color: item.o ? $r('app.color.danger') : $r('app.color.border')
+      .width(28)
+      .height(28)
+      .onClick(() => {
+        this.complete(item);
       })
-      .margin({ top: 1 })
 
       Text(item.t)
         .fontSize(11)
@@ -97,6 +124,9 @@ struct Widget6x4 {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
+        .onClick(() => {
+          this.open();
+        })
 
       if (item.d.length > 0) {
         Text(item.d)
@@ -130,7 +160,7 @@ struct Widget6x4 {
         Column({ space: 5 }) {
           ForEach(this.tasksOf(key), (item: WTask6x4) => {
             this.TaskLine(item)
-          }, (item: WTask6x4) => `${key}-${item.t}`)
+          }, (item: WTask6x4) => `${key}-${item.i}`)
         }
         .width('100%')
         .layoutWeight(1)

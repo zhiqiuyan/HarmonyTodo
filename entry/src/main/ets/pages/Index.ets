@@ -1,4 +1,5 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { unifiedDataChannel } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { window, KeyboardAvoidMode, curves, uiAppearance } from '@kit.ArkUI';
@@ -20,6 +21,7 @@ import { WidgetBridge } from '../data/WidgetBridge';
 import { HuaweiAuthService, HuaweiIdProfile } from '../data/HuaweiAuthService';
 import { BackupService, BackupResult } from '../data/BackupService';
 import { LocalCalService, LocalCalResult } from '../data/LocalCalService';
+import { ReminderService } from '../data/ReminderService';
 import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
@@ -31,27 +33,28 @@ const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
 const GLASS_ALPHA: number = 20;
   /** 元旦装饰彩灯配色：红金蓝绿循环，深浅色下均清晰 */
 const NEWYEAR_BULB_COLORS: string[] = ['#FF3B30', '#FFC107', '#0A84FF', '#34C759', '#FF9500', '#FF2D55'];
-/** 飘雪动画帧间隔（毫秒）与总帧数：40ms × 150 = 6000ms，播完自动停止 */
+/** 飘雪帧间隔 40ms；单片下落约 6 秒；总时长 40ms × 1500 = 60 秒，播完自动停止 */
 const SNOW_TICK_MS: number = 40;
-const SNOW_CYCLE: number = 150;
+const SNOW_CYCLE: number = 1500;
+const SNOW_FALL_FRAMES: number = 150;
 /**
- * 雪花分布表：横向占比(0~1)、字号、相位（0~SNOW_CYCLE，错开下落节奏）、最大不透明度。
- * 覆盖整屏宽度，避免只落在屏幕左半边。
+ * 雪花分布表：横向占比(0~1)、字号、起始延迟帧（0~300，错峰陆续出现）、最大不透明度。
+ * 每片落完停一个下落后重新从顶部出现，形成持续约 60 秒的陆续飘雪；覆盖整屏宽度。
  */const SNOW_SEEDS: number[][] = [
   [0.05, 12, 0, 0.90],
-  [0.14, 9, 62, 0.70],
-  [0.23, 11, 118, 0.85],
-  [0.31, 8, 27, 0.65],
-  [0.39, 13, 91, 0.95],
-  [0.47, 9, 143, 0.72],
-  [0.55, 10, 46, 0.80],
-  [0.63, 12, 104, 0.88],
-  [0.71, 8, 15, 0.62],
-  [0.79, 11, 74, 0.82],
-  [0.87, 9, 129, 0.70],
-  [0.94, 13, 38, 0.92],
-  [0.19, 8, 86, 0.58],
-  [0.68, 9, 111, 0.60]
+  [0.14, 9, 235, 0.70],
+  [0.23, 11, 100, 0.85],
+  [0.31, 8, 285, 0.65],
+  [0.39, 13, 45, 0.95],
+  [0.47, 9, 170, 0.72],
+  [0.55, 10, 20, 0.80],
+  [0.63, 12, 250, 0.88],
+  [0.71, 8, 135, 0.62],
+  [0.79, 11, 295, 0.82],
+  [0.87, 9, 65, 0.70],
+  [0.94, 13, 200, 0.92],
+  [0.19, 8, 115, 0.58],
+  [0.68, 9, 275, 0.60]
 ];
 
 /**
@@ -133,6 +136,9 @@ struct Index {
   @State allTasks: TaskItem[] = [];
   @State ready: boolean = false;
   @State completedToday: number = 0;
+  /** 跨象限拖拽：当前被拖动的任务 id 与高亮的落点象限 */
+  @State dragTaskId: number = 0;
+  @State dropTargetQuad: number = 0;
 
   /** 账号与设置（账号仅作数据维度，不再提供管理界面） */
   @State account: Account = new Account();
@@ -195,6 +201,8 @@ struct Index {
   /** 智感握姿：底部导航整组跟手（左手时靠左，右手 / 未识别时靠右） */
   @State handedEnabled: boolean = true;
   @State navLeft: boolean = false;
+  /** 截止日系统提醒总开关（与 ReminderService 的启用状态双向同步） */
+  @State reminderEnabled: boolean = true;
   private holdingHandCallback: Callback<motion.HoldingHandStatus> = (status: motion.HoldingHandStatus): void => {
     if (!this.handedEnabled) {
       return;
@@ -345,8 +353,12 @@ struct Index {
       this.refreshBackupState();
       await LocalCalService.init(context);
       this.refreshLocalCalState();
+      await ReminderService.init(context);
+      this.reminderEnabled = ReminderService.isEnabled();
       this.computeInsets();
       await this.reload();
+      // 启动 / 回前台时按当前任务集对账一次系统提醒（静默，不弹权限框）
+      ReminderService.syncAll(this.allTasks);
       this.ready = true;
     } catch (err) {
       hilog.error(DOMAIN, TAG, 'boot failed: %{public}s', (err as Error).message);
@@ -408,6 +420,8 @@ struct Index {
    */
   private async afterChange(): Promise<void> {
     await this.reload();
+    // 系统提醒对账：让提醒集合始终等于「未完成 + 有截止日」任务集合
+    ReminderService.syncAll(this.allTasks);
     // 卡片立即推送（纯本地构建，毫秒级）；网络类工作走防抖
     WidgetBridge.refreshAll(this.ctx).catch(() => {
     });
@@ -1395,7 +1409,30 @@ struct Index {
     this.saveSettings(next, false);
   }
 
-  /** 元旦主题开关：开启即播放一次 6 秒飘雪，之后自动停止；彩灯持续闪烁 */
+  /**
+   * 截止日系统提醒开关：开启时先申请必要的通知权限，再按当前任务集发布提醒；
+   * 关闭时撤销全部已发布提醒。权限被拒时回退开关并给出明确提示。
+   */
+  private async toggleReminder(on: boolean): Promise<void> {
+    if (on) {
+      const granted: boolean = await ReminderService.ensureNotification();
+      if (!granted) {
+        this.reminderEnabled = false;
+        this.toast('需要通知权限才能提醒，请在系统设置中允许本应用的通知');
+        return;
+      }
+      await ReminderService.setEnabled(true);
+      await ReminderService.syncAll(this.allTasks);
+      this.reminderEnabled = true;
+      this.toast('截止提醒已开启');
+    } else {
+      await ReminderService.disableAll();
+      this.reminderEnabled = false;
+      this.toast('截止提醒已关闭');
+    }
+  }
+
+  /** 元旦主题开关：开启即播放约 60 秒陆续飘雪，之后自动停止；彩灯持续闪烁 */
   private toggleNewYear(on: boolean): void {
     const next: AppSettings = this.settings.copy();
     next.newYearTheme = on;
@@ -1409,7 +1446,7 @@ struct Index {
     this.toast(on ? '元旦主题已开启' : '元旦主题已关闭');
   }
 
-  /** 播放一场 6 秒飘雪：第 150 帧自动停表并隐藏雪花 */
+  /** 播放一场约 60 秒陆续飘雪：第 1500 帧自动停表并隐藏雪花 */
   private startSnowfall(): void {
     this.stopSnowfall();
     this.snowPhase = 0;
@@ -1547,6 +1584,60 @@ struct Index {
       await this.afterChange();
     } catch (err) {
       this.toast('更新失败：' + (err as Error).message);
+    }
+  }
+
+  /* ==================== 跨象限拖拽 ==================== */
+
+  /** 拖拽载荷前缀：区分本应用任务与其他文本，避免误接收外部拖拽 */
+  private static readonly DRAG_PREFIX: string = 'quadrant-todo:task#';
+
+  /** onDragStart：把任务 id 写入 UDMF PlainText，供象限格 onDrop 读取 */
+  private dragTaskStart(event: DragEvent, task: TaskItem): void {
+    const text: unifiedDataChannel.PlainText = new unifiedDataChannel.PlainText();
+    text.textContent = `${Index.DRAG_PREFIX}${task.id}`;
+    const data: unifiedDataChannel.UnifiedData = new unifiedDataChannel.UnifiedData(text);
+    try {
+      event.setData(data);
+      this.dragTaskId = task.id;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'drag setData failed: %{public}s', (err as Error).message);
+    }
+  }
+
+  /** onDrop：解析载荷，把任务移动到目标象限 */
+  private async dropToQuadrant(event: DragEvent, quadrant: number): Promise<void> {
+    this.dropTargetQuad = 0;
+    let taskId: number = 0;
+    try {
+      const data: unifiedDataChannel.UnifiedData = event.getData();
+      const records: unifiedDataChannel.UnifiedRecord[] = data.getRecords();
+      if (records.length > 0) {
+        const text: unifiedDataChannel.PlainText = records[0] as unifiedDataChannel.PlainText;
+        const raw: string = text.textContent ?? '';
+        if (raw.startsWith(Index.DRAG_PREFIX)) {
+          taskId = Number.parseInt(raw.substring(Index.DRAG_PREFIX.length));
+        }
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'drop getData failed: %{public}s', (err as Error).message);
+    }
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      this.dragTaskId = 0;
+      return;
+    }
+    const task = await TaskRepository.getInstance().findById(taskId);
+    this.dragTaskId = 0;
+    if (task === undefined || task.quadrant === quadrant) {
+      return;
+    }
+    try {
+      await TaskRepository.getInstance().updateFields(
+        task.id, task.title, quadrant, task.dueAt, task.important);
+      await this.afterChange();
+      this.toast(`已移至「${this.quadrantName(quadrant)}」`);
+    } catch (err) {
+      this.toast('移动失败：' + (err as Error).message);
     }
   }
 
@@ -2445,6 +2536,10 @@ struct Index {
             }
           }
           .width('100%')
+          .draggable(true)
+          .onDragStart((event: DragEvent) => {
+            this.dragTaskStart(event, item);
+          })
         }, (item: TaskItem) => `mtx-${item.id}-${item.updatedAt}`)
       }
       .width('100%')
@@ -2458,8 +2553,28 @@ struct Index {
     .backgroundColor(this.quadrantGlass(meta.key))
     .backgroundBlurStyle(BlurStyle.Thin)
     .borderRadius(16)
+    .border({
+      width: this.dropTargetQuad === meta.key ? 2 : 0,
+      color: this.quadrantDot(meta.key)
+    })
     .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+    .onDragEnter(() => {
+      if (this.dragTaskId > 0) {
+        this.dropTargetQuad = meta.key;
+      }
+    })
+    .onDragLeave(() => {
+      if (this.dropTargetQuad === meta.key) {
+        this.dropTargetQuad = 0;
+      }
+    })
+    .onDrop((event: DragEvent) => {
+      this.dropToQuadrant(event, meta.key);
+    })
     .onClick(() => {
+      if (this.dropTargetQuad === meta.key) {
+        return;
+      }
       this.timelineFilter = meta.key;
       this.navTab = 0;
     })
@@ -4079,6 +4194,37 @@ struct Index {
             .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
             .alignItems(HorizontalAlign.Start)
 
+            this.GroupTitle('通知提醒')
+            Column() {
+              Row() {
+                Column({ space: 4 }) {
+                  Text('截止日提醒')
+                    .fontSize(14)
+                    .fontColor($r('app.color.fg'))
+                  Text('有截止日的待办在当天 09:00 弹出系统通知')
+                    .fontSize(10)
+                    .fontColor($r('app.color.muted'))
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.reminderEnabled })
+                  .selectedColor($r('app.color.accent'))
+                  .onChange((isOn: boolean) => {
+                    this.toggleReminder(isOn);
+                  })
+              }
+              .width('100%')
+              .padding({ top: 10, bottom: 10 })
+              this.HintText('开启需授权「发布提醒」与系统通知，关闭后不再推送')
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .backgroundColor($r('app.color.glass'))
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .borderRadius(16)
+            .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
+            .alignItems(HorizontalAlign.Start)
+
             this.GroupTitle('智感握姿')
             Column() {
               Row() {
@@ -4492,28 +4638,48 @@ struct Index {
     .animation({ duration: 1900, curve: Curve.EaseInOut })
   }
 
-  /** 单场飘雪进度（0~1）：不同雪花速度略有差异，6 秒结束时统一落到屏幕外 */
-  private snowT(phase0: number): number {
-    const speed: number = 0.85 + (phase0 % 30) / 100;
-    return Math.min(1, this.snowPhase / SNOW_CYCLE * speed);
+  /**
+   * 单片雪花在本轮下落中的进度（0~1），-1 表示尚未开始或处于空窗期（不显示）。
+   * delay 让各片错峰出现；落完一轮后留一段空窗再重头下，形成陆陆续续的持续飘雪。
+   */
+  private snowT(delay: number): number {
+    // 各片速度略有差异（周期 130~170 帧），避免整齐划一
+    const fall: number = SNOW_FALL_FRAMES + (delay % 41) - 20;
+    const cycle: number = fall + 90; // 下落后空窗约 3.6 秒
+    const p: number = this.snowPhase - delay;
+    if (p < 0) {
+      return -1;
+    }
+    const within: number = p % cycle;
+    if (within >= fall) {
+      return -1;
+    }
+    return within / fall;
   }
 
-  /** 雪花纵向位置：从屏幕上方 20vp 落到屏幕下方 20vp，6 秒结束停在屏外 */
-  private snowY(phase0: number): number {
+  /** 雪花纵向位置：每轮从屏幕上方 20vp 落到屏幕下方 20vp；未开始时藏于屏外 */
+  private snowY(delay: number): number {
     const h: number = this.fullScreenHeight > 0 ? this.fullScreenHeight : 800;
-    return this.snowT(phase0) * (h + 40) - 20;
+    const t: number = this.snowT(delay);
+    if (t < 0) {
+      return -40;
+    }
+    return t * (h + 40) - 20;
   }
 
   /** 雪花横向位置：按屏宽比例分布，轻微飘摆，不会飘出边界 */
-  private snowX(pct: number, phase0: number): number {
+  private snowX(pct: number, delay: number): number {
     const w: number = this.screenWidth > 0 ? this.screenWidth : 360;
-    const sway: number = 3 * Math.sin(this.snowPhase * 0.12 + phase0 * 0.13);
+    const sway: number = 3 * Math.sin(this.snowPhase * 0.06 + delay * 0.13);
     return Math.max(0, Math.min(w - 12, w * pct + sway));
   }
 
-  /** 雪花不透明度：上下两端淡入淡出，6 秒结束统一归零 */
-  private snowOpacity(phase0: number, maxOpacity: number): number {
-    const t: number = this.snowT(phase0);
+  /** 雪花不透明度：每轮上下两端淡入淡出；尚未开始或空窗期完全透明 */
+  private snowOpacity(delay: number, maxOpacity: number): number {
+    const t: number = this.snowT(delay);
+    if (t < 0) {
+      return 0;
+    }
     const edge: number = Math.min(t, 1 - t) / 0.12;
     return maxOpacity * Math.max(0, Math.min(1, edge));
   }

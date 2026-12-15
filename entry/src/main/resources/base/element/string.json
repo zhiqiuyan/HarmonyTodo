@@ -43,6 +43,10 @@
     {
       "name": "reason_handedness",
       "value": "识别握持手，让底部导航自动移到拇指易达的一侧"
+    },
+    {
+      "name": "reason_reminder",
+      "value": "在待办截止日当天发出系统提醒，避免错过任务"
     }
   ]
 }

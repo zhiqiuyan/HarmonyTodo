@@ -5,7 +5,7 @@
 灵感来自 [jailedxiu/quadrant-todo](https://github.com/jailedxiu/quadrant-todo)（网页版象限待办）。本仓库是原生鸿蒙实现：任务默认只存在本机数据库，不依赖任何账号体系；需要跨设备或与系统日历联动时，再按需开启对应能力。
 
 - 应用包名：`cn.yanzhiqiu.todo`
-- 版本：**2.0.5**
+- 版本：**2.0.6**
 - 技术要求：HarmonyOS 6.0（API 20）及以上
 
 ## 功能一览
@@ -164,11 +164,12 @@ quadrant-todo-harmony/
 - **卡片与界面同源**：`WidgetData.build()` 与主界面走同一个 `TaskRepository`，卡片只读不写，避免两套逻辑漂移。
 - **设置即时生效**：外观走 `setColorMode`、字号走 `setFontSizeScale`，都在 `loadContent` 之前应用，避免启动闪烁与字号跳变。
 
-## 后续路线（可选）
+## v2.0.6 新增能力
 
-1. 卡片内直接勾选完成（`postCardAction` + `onFormEvent`）。
-2. 截止日系统提醒（reminderAgentManager）。
-3. 跨象限拖拽（`onDragStart` / `onDrop`）。
+1. 卡片内直接勾选完成：`postCardAction` 发送消息，由 `onFormEvent` 写回 RDB 并刷新卡片。
+2. 截止日系统提醒：`reminderAgentManager` 按“未完成且有截止日”的任务集对账，设置页可开关并申请通知权限。
+3. 跨象限拖拽：`onDragStart` / `onDrop` 通过 UDMF 载荷移动任务，落点象限高亮。
+4. 元旦主题飘雪改为错峰持续约 60 秒，避免所有雪花同时下落。
 
 ## 许可
 

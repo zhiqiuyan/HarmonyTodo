@@ -3,6 +3,9 @@ import { Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { WidgetData, WidgetPayload } from '../widget/WidgetData';
 import { FormStore } from '../data/FormStore';
+import { TaskRepository } from '../data/TaskRepository';
+import { AccountStore } from '../data/AccountStore';
+import { ReminderService } from '../data/ReminderService';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodoForm';
@@ -30,7 +33,47 @@ export default class EntryFormAbility extends FormExtensionAbility {
 
   onFormEvent(formId: string, message: string): void {
     hilog.info(DOMAIN, TAG, 'form event: %{public}s', message);
-    this.push(formId);
+    this.handleEvent(message).catch(() => {
+    }).finally(() => {
+      this.push(formId);
+    });
+  }
+
+  /** 解析卡片 message：type=done&id=<taskId>，勾选完成并同步取消提醒 */
+  private async handleEvent(message: string): Promise<void> {
+    const type: string = EntryFormAbility.paramOf(message, 'type');
+    if (type !== 'done') {
+      return;
+    }
+    const idText: string = EntryFormAbility.paramOf(message, 'id');
+    const taskId: number = Number.parseInt(idText);
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return;
+    }
+    await FormStore.init(this.context);
+    const repo: TaskRepository = TaskRepository.getInstance();
+    await repo.init(this.context);
+    await AccountStore.init(this.context);
+    await ReminderService.init(this.context);
+    const account = AccountStore.active();
+    repo.useAccount(account.id);
+    const task = await repo.findById(taskId);
+    if (task === undefined || task.completed) {
+      return;
+    }
+    await repo.setCompleted(taskId, true);
+    await ReminderService.cancel(taskId);
+  }
+
+  private static paramOf(message: string, key: string): string {
+    const parts: string[] = message.split('&');
+    for (let i = 0; i < parts.length; i++) {
+      const kv: string[] = parts[i].split('=');
+      if (kv.length === 2 && kv[0] === key) {
+        return kv[1];
+      }
+    }
+    return '';
   }
 
   private static formIdOf(want: Want): string {

@@ -11,6 +11,10 @@ import { dailyQuote, QuoteItem } from '../model/Quote';
 
 /** 象限内任务行，序列化后随卡片数据下发 */
 export interface WidgetTaskJson {
+  /** 任务 id：卡片勾选后据此写库 */
+  i: number;
+  /** 所属象限：卡片消息需要带上，便于校验 */
+  q: number;
   t: string;
   o: boolean;
   d: string;
@@ -139,6 +143,8 @@ export class WidgetData {
     for (let i = 0; i < list.length && out.length < 5; i++) {
       const task: TaskItem = list[i];
       const item: WidgetTaskJson = {
+        i: task.id,
+        q: task.quadrant,
         t: task.title,
         o: DateUtil.isOverdue(task.dueAt),
         d: task.dueAt > 0 ? DateUtil.dueLabel(task.dueAt) : ''
