@@ -59,7 +59,8 @@ struct Widget6x4 {
       key === 3 ? this.q3Json : this.q4Json;
     try {
       const list: WTask6x4[] = JSON.parse(raw) as WTask6x4[];
-      const max: number = this.linesPerQ > 0 ? this.linesPerQ : 3;
+      // 6*4 卡片高度有限：每格只展示 1 条，让标题能完整换行两行；总数仍在头部显示。
+      const max: number = 1;
       return list.slice(0, max);
     } catch (err) {
       return [];
@@ -92,8 +93,8 @@ struct Widget6x4 {
   /** 任务行：左侧大热区勾选完成；标题只负责打开应用，避免点击互相抢 */
   @Builder
   TaskLine(item: WTask6x4) {
-    Row({ space: 4 }) {
-      // 点击热区扩到 28vp，视觉圆环保持 14vp；卡片不支持拖拽，只做点击完成。
+    Row({ space: 2 }) {
+      // 视觉圆环 12vp，标题字号同为 12vp；点击热区收窄到 16vp，压缩右侧空白。
       Stack() {
         Stack() {
           if (item.o) {
@@ -103,26 +104,28 @@ struct Widget6x4 {
               .fontColor($r('app.color.danger'))
           }
         }
-        .width(14)
-        .height(14)
-        .borderRadius(7)
+        .width(12)
+        .height(12)
+        .borderRadius(6)
         .border({
           width: 1.5,
           color: item.o ? $r('app.color.danger') : $r('app.color.border')
         })
         .margin({ top: 1 })
       }
-      .width(28)
-      .height(28)
+      .width(16)
+      .height(16)
+      .alignContent(Alignment.TopStart)
       .onClick(() => {
         this.complete(item);
       })
 
       Text(item.t)
-        .fontSize(11)
+        .fontSize(12)
+        .lineHeight(14)
         .fontColor($r('app.color.fg'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Clip })
         .layoutWeight(1)
         .onClick(() => {
           this.open();
@@ -132,9 +135,14 @@ struct Widget6x4 {
         Text(item.d)
           .fontSize(9)
           .fontColor(item.o ? $r('app.color.danger') : $r('app.color.muted'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(0)
+          .margin({ left: 2, top: 1 })
       }
     }
     .width('100%')
+    .alignItems(VerticalAlign.Top)
   }
 
   /** 象限格：头部 = 加粗象限全名 + 数量；空态留白，不再显示描述文字 */
@@ -157,7 +165,7 @@ struct Widget6x4 {
       .padding({ left: 2, right: 2 })
 
       if (this.tasksOf(key).length > 0) {
-        Column({ space: 5 }) {
+        Column({ space: 3 }) {
           ForEach(this.tasksOf(key), (item: WTask6x4) => {
             this.TaskLine(item)
           }, (item: WTask6x4) => `${key}-${item.i}`)
@@ -165,7 +173,7 @@ struct Widget6x4 {
         .width('100%')
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-        .margin({ top: 5 })
+        .margin({ top: 3 })
       } else {
         Column()
           .width('100%')
@@ -174,7 +182,7 @@ struct Widget6x4 {
     }
     .layoutWeight(1)
     .height('100%')
-    .padding(8)
+    .padding(6)
     .borderRadius(16)
     .backgroundColor(key === 1 ? $r('app.color.q1_bg') : key === 2 ? $r('app.color.q2_bg') :
       key === 3 ? $r('app.color.q3_bg') : $r('app.color.q4_bg'))
@@ -202,7 +210,7 @@ struct Widget6x4 {
           .backgroundColor($r('app.color.widget_bg_scrim'))
       }
 
-      Column({ space: 6 }) {
+      Column({ space: 4 }) {
       Row() {
         Text(this.quoteText)
           .fontSize(10)
@@ -244,7 +252,7 @@ struct Widget6x4 {
       }
       .width('100%')
       .height('100%')
-      .padding(10)
+      .padding(8)
       .onClick(() => {
         this.open();
       })

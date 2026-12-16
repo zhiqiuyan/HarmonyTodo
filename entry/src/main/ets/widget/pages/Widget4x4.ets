@@ -49,8 +49,8 @@ struct Widget4x4 {
     return undefined;
   }
 
-  /** 4*4 格子小，每格最多展示 3 条 */
-  private static MAX_LINES: number = 3;
+  /** 4*4 格子小；标题两行换行时每格只展示 1 条，确保完整显示，总数仍在头部 */
+  private static MAX_LINES: number = 1;
 
   private tasksOf(key: number): WTask4x4[] {
     const raw: string = key === 1 ? this.q1Json : key === 2 ? this.q2Json :
@@ -88,8 +88,8 @@ struct Widget4x4 {
 
   @Builder
   TaskLine(item: WTask4x4) {
-    Row({ space: 3 }) {
-      // 点击热区扩到 22vp，视觉圆环保持 9vp；解决小卡片上圆圈难点中。
+    Row({ space: 2 }) {
+      // 视觉圆环 9vp，标题字号同为 9vp；点击热区收窄到 14vp，压缩圆环右侧空白。
       // ArkTS 卡片不支持拖拽，这里只承担“点一下完成”。
       Stack() {
         Stack()
@@ -97,9 +97,11 @@ struct Widget4x4 {
           .height(9)
           .borderRadius(5)
           .border({ width: 1, color: $r('app.color.border') })
+          .margin({ top: 1 })
       }
-      .width(22)
-      .height(22)
+      .width(14)
+      .height(16)
+      .alignContent(Alignment.TopStart)
       .onClick(() => {
         this.complete(item);
       })
@@ -107,10 +109,11 @@ struct Widget4x4 {
       // 标题只负责打开应用，避免与左侧“完成”热区抢同一点击。
       Text(item.t)
         .fontSize(9)
+        .lineHeight(10)
         .fontColor(item.o ? $r('app.color.danger') : $r('app.color.fg'))
         .opacity(item.o ? 1 : 0.85)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Clip })
         .layoutWeight(1)
         .onClick(() => {
           this.open();
@@ -121,7 +124,7 @@ struct Widget4x4 {
 
   @Builder
   Cell(key: number, title: string) {
-    Column({ space: 3 }) {
+    Column({ space: 2 }) {
       Row() {
         Text(title)
           .fontSize(9)
@@ -131,14 +134,14 @@ struct Widget4x4 {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         Text(this.countOf(key).toString())
-          .fontSize(10)
+          .fontSize(9)
           .fontWeight(FontWeight.Bold)
           .fontColor(key === 4 ? $r('app.color.muted') : $r('app.color.fg'))
       }
       .width('100%')
 
       if (this.tasksOf(key).length > 0) {
-        Column({ space: 2 }) {
+        Column({ space: 1 }) {
           ForEach(this.tasksOf(key), (item: WTask4x4, idx: number) => {
             this.TaskLine(item)
           }, (item: WTask4x4) => `${key}-${item.i}`)
@@ -154,7 +157,7 @@ struct Widget4x4 {
     }
     .layoutWeight(1)
     .height('100%')
-    .padding(6)
+    .padding(5)
     .borderRadius(12)
     .backgroundColor(key === 1 ? $r('app.color.q1_bg') : key === 2 ? $r('app.color.q2_bg') :
       key === 3 ? $r('app.color.q3_bg') : $r('app.color.q4_bg'))
@@ -181,7 +184,7 @@ struct Widget4x4 {
           .backgroundColor($r('app.color.widget_bg_scrim'))
       }
 
-      Column({ space: 5 }) {
+      Column({ space: 4 }) {
       Row({ space: 6 }) {
         this.Cell(1, '重要紧急')
         this.Cell(2, '重要不急')

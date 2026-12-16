@@ -2499,8 +2499,8 @@ struct Index {
       .width('100%')
 
       Column({ space: 5 }) {
-        ForEach(this.tasksOf(meta.key).slice(0, 3), (item: TaskItem) => {
-          Row({ space: 5 }) {
+        ForEach(this.tasksOf(meta.key).slice(0, 2), (item: TaskItem) => {
+          Row({ space: 4 }) {
             Stack() {
               if (DateUtil.isOverdue(item.dueAt) || item.important) {
                 Text('!')
@@ -2513,15 +2513,17 @@ struct Index {
             .height(12)
             .borderRadius(6)
             .border({ width: 1.5, color: this.quadrantDot(meta.key) })
+            .margin({ top: 2 })
             .onClick(() => {
               this.toggle(item);
             })
 
             Text(item.title)
-              .fontSize(11)
+              .fontSize(12)
+              .lineHeight(15)
               .fontColor($r('app.color.fg'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Clip })
               .layoutWeight(1)
               .onClick(() => {
                 this.openDockEditor(item);
@@ -2532,10 +2534,15 @@ struct Index {
                 .fontSize(9)
                 .fontColor(DateUtil.isOverdue(item.dueAt)
                   ? $r('app.color.danger') : $r('app.color.muted'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 52 })
                 .flexShrink(0)
+                .margin({ top: 2 })
             }
           }
           .width('100%')
+          .alignItems(VerticalAlign.Top)
           .draggable(true)
           .onDragStart((event: DragEvent) => {
             this.dragTaskStart(event, item);
