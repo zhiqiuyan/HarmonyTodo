@@ -22,6 +22,8 @@ import { HuaweiAuthService, HuaweiIdProfile } from '../data/HuaweiAuthService';
 import { BackupService, BackupResult } from '../data/BackupService';
 import { LocalCalService, LocalCalResult } from '../data/LocalCalService';
 import { ReminderService } from '../data/ReminderService';
+import { SmartAddService, ParsedTask } from '../data/SmartAddService';
+import { SpeechAsrService, AsrState, AsrCallbacks } from '../data/SpeechAsrService';
 import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
@@ -102,6 +104,8 @@ struct QuickInput {
   @Prop suffixSpace: number = 0;
   onCommit: () => void = () => {
   };
+  onTextChange: (value: string) => void = () => {
+  };
 
   build() {
     TextInput({ placeholder: this.placeholder, text: this.text })
@@ -119,6 +123,7 @@ struct QuickInput {
       .id(this.inputId)
       .onChange((value: string) => {
         this.text = value;
+        this.onTextChange(value);
       })
       .onSubmit(() => {
         this.onCommit();
@@ -228,6 +233,41 @@ struct Index {
   @State dockEditId: number = 0;
   /** 编辑态保留原重要标记，避免经输入行保存时丢失 */
   @State dockEditImportant: boolean = false;
+  /** 智能解析给出的象限落点（0=未由智能设置）；回车提交优先采用，不改变列表筛选 */
+  @State smartTargetQuad: number = 0;
+  /** 「+」长按刚触发的时刻，用于屏蔽长按松手后补发的点击；时间戳方式不会误伤下一次短按 */
+  private plusLongTime: number = 0;
+
+  /** 短按「+」的本地 AI 语音胶囊：识别完成后自动整理成结构化待办 */
+  @State @Watch('onOverlayVisibleChange') showVoicePanel: boolean = false;
+  /** AI 整理后的待办标题 */
+  @State voiceText: string = '';
+  /** 语音识别原话（整理前），仅用于面板内的对照展示 */
+  @State voiceRaw: string = '';
+  /** 端侧整理台三态：0=正在听 1=AI 自动整理中（标题+象限先落位）2=已整理好（四行落齐） */
+  @State @Watch('onVoicePhaseChange') voicePhase: number = 0;
+  /** AI 是否正在自动整理（日期/象限/重要/标题） */
+  @State voiceOrganizing: boolean = false;
+  /** 语音识别状态：0 空闲 1 识别中 2 已完成 3 失败 */
+  @State voiceState: number = AsrState.IDLE;
+  /** 语音面板提示文案（权限/引擎失败等原因） */
+  @State voiceHint: string = '';
+  /** 语音识别出的待办落点，确认后写入；0 表示尚未解析出象限 */
+  @State voiceTargetQuad: number = 0;
+  @State voiceDue: number = 0;
+  @State voiceImportant: boolean = false;
+  /** AI 胶囊跑马灯：由定时器每 1.6s 翻转一次，驱动流光横扫 */
+  @State marqueeOn: boolean = false;
+  private marqueeTimer: number = -1;
+  private asr: SpeechAsrService = SpeechAsrService.getInstance();
+  private asrCallbacks: AsrCallbacks = {
+    onState: (state: AsrState, text: string): void => {
+      this.onAsrState(state, text);
+    },
+    onComplete: (finalText: string): void => {
+      this.onAsrComplete(finalText);
+    }
+  };
 
   /**
    * 时间线胶囊淡出：按滚动位置逐帧连续计算 opacity（0~1）。
@@ -300,6 +340,8 @@ struct Index {
     // 停止元旦飘雪与彩灯闪烁定时器，避免页面销毁后空转
     this.stopSnowfall();
     this.syncLightTimer(false);
+    // 释放语音识别引擎，避免退出后麦克风被占用
+    this.asr.shutdown();
     try {
       if (canIUse('SystemCapability.MultimodalAwareness.Motion')) {
         motion.off('holdingHandChanged', this.holdingHandCallback);
@@ -931,7 +973,7 @@ struct Index {
   /** 弹层显隐回调：出现时立即同步一次系统色并启动轮询，全部收起时停止轮询省电。
    *  轮询是「在弹层内切换系统深浅色也能即时刷新」的关键：应用锁定 colorMode 后收不到系统变化通知。 */
   private onOverlayVisibleChange(): void {
-    if (this.showDock || this.showDatePicker) {
+    if (this.showDock || this.showDatePicker || this.showVoicePanel) {
       this.syncSystemLight();
       if (this.sysLightTimer === -1) {
         this.sysLightTimer = setInterval(() => {
@@ -941,6 +983,25 @@ struct Index {
     } else if (this.sysLightTimer !== -1) {
       clearInterval(this.sysLightTimer);
       this.sysLightTimer = -1;
+    }
+    // AI 胶囊跑马灯：仅在语音面板显示时翻转，关闭即停
+    if (this.showVoicePanel && this.marqueeTimer === -1) {
+      this.marqueeTimer = setInterval(() => {
+        this.marqueeOn = !this.marqueeOn;
+      }, 900);
+    } else if (!this.showVoicePanel && this.marqueeTimer !== -1) {
+      clearInterval(this.marqueeTimer);
+      this.marqueeTimer = -1;
+      this.marqueeOn = false;
+    }
+  }
+
+  /** 整理台阶段变化：识别中/整理中才跑马灯，整理完成即停灯效 */
+  private onVoicePhaseChange(): void {
+    if (this.voicePhase === 2 && this.marqueeTimer !== -1) {
+      clearInterval(this.marqueeTimer);
+      this.marqueeTimer = -1;
+      this.marqueeOn = false;
     }
   }
 
@@ -1003,12 +1064,27 @@ struct Index {
     return '次要不急';
   }
 
+  /** 象限强调色：Q1 红 / Q2 蓝 / Q3 橙 / Q4 灰，用于整理台字段着色 */
+  private quadrantColor(quadrant: number): Resource {
+    if (quadrant === 1) {
+      return $r('app.color.q1_dot');
+    }
+    if (quadrant === 2) {
+      return $r('app.color.q2_dot');
+    }
+    if (quadrant === 3) {
+      return $r('app.color.q3_dot');
+    }
+    return $r('app.color.q4_dot');
+  }
+
   /**
    * C 式输入行：有字点象限键即归入该象限；无字点键只看该象限（再点取消）。
    * 回车走 addTask 到当前筛选象限，未筛选时默认 Q2。
    */
   private async addToQuadrant(quadrant: number): Promise<boolean> {
     this.dockQuadrant = quadrant;
+    this.smartTargetQuad = 0;
     const title: string = this.timelineInput.trim();
     if (title.length > 0) {
       try {
@@ -1017,11 +1093,12 @@ struct Index {
           await repo.updateFields(this.dockEditId, title, quadrant, this.dockDue, this.dockEditImportant);
           this.toast('已保存修改');
         } else {
-          await repo.insert(title, quadrant, this.dockDue, false);
+          await repo.insert(title, quadrant, this.dockDue, this.dockEditImportant);
           this.toast('已归入「' + this.quadrantShort(quadrant) + '」');
         }
         this.timelineInput = '';
         this.dockDue = 0;
+        this.dockEditImportant = false;
         await this.afterChange();
         return true;
       } catch (err) {
@@ -1035,11 +1112,16 @@ struct Index {
     return false;
   }
 
-  /** 回车提交：修改态沿用原象限，新建态走当前筛选象限或默认 Q2 */
+  /** 回车提交：修改态沿用原象限；新建态优先用智能落点，其次当前筛选象限，最后默认 Q2 */
   private async commitTimelineInput(): Promise<void> {
-    const target: number = this.dockEditId > 0
-      ? this.dockQuadrant
-      : (this.timelineFilter !== 0 ? this.timelineFilter : 2);
+    let target: number = this.dockQuadrant;
+    if (this.dockEditId === 0) {
+      if (this.smartTargetQuad > 0) {
+        target = this.smartTargetQuad;
+      } else {
+        target = this.timelineFilter !== 0 ? this.timelineFilter : 2;
+      }
+    }
     const ok: boolean = await this.addToQuadrant(target);
     if (ok) {
       this.closeDock();
@@ -1054,10 +1136,169 @@ struct Index {
     this.dockQuadrant = 0;
     this.dockEditId = 0;
     this.dockEditImportant = false;
+    this.smartTargetQuad = 0;
     try {
       this.getUIContext().getFocusController().clearFocus();
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'clearFocus failed: %{public}s', (err as Error).message);
+    }
+  }
+
+  /** 长按「+」：浮出普通文字输入行 */
+  private openDock(): void {
+    hilog.info(DOMAIN, TAG, 'PLTR openDock ENTER');
+    this.dockEditId = 0;
+    this.dockEditImportant = false;
+    this.timelineInput = '';
+    this.dockDue = 0;
+    this.dockQuadrant = 0;
+    this.smartTargetQuad = 0;
+    this.navTab = 0;
+    this.showDock = true;
+    setTimeout(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus('dockTitleInput');
+      } catch (err) {
+        hilog.warn(DOMAIN, TAG, 'requestFocus failed: %{public}s', (err as Error).message);
+      }
+    }, 60);
+  }
+
+  /** 短按「+」：打开半屏语音识别面板并开始识别 */
+  private async openVoicePanel(): Promise<void> {
+    hilog.info(DOMAIN, TAG, 'PLTR openVoicePanel ENTER');
+    this.navTab = 0;
+    this.showDock = false;
+    this.voiceText = '';
+    this.voiceRaw = '';
+    this.voicePhase = 0;
+    this.voiceOrganizing = false;
+    this.voiceTargetQuad = 0;
+    this.voiceDue = 0;
+    this.voiceImportant = false;
+    this.voiceHint = '';
+    this.voiceState = AsrState.IDLE;
+    this.asr.setCallbacks(this.asrCallbacks);
+    this.showVoicePanel = true;
+    await this.startVoice();
+  }
+
+  /** 申请麦克风权限并启动端侧识别 */
+  private async startVoice(): Promise<void> {
+    this.voiceHint = '';
+    const ctx: common.Context | undefined = this.getUIContext().getHostContext();
+    if (ctx === undefined) {
+      this.voiceState = AsrState.ERROR;
+      this.voiceHint = '无法获取应用上下文，请稍后重试';
+      return;
+    }
+    const ok: boolean = await this.asr.start(ctx);
+    hilog.info(DOMAIN, TAG, 'PLTR startVoice result=%{public}d', ok ? 1 : 0);
+    if (ok) {
+      this.voiceState = AsrState.LISTENING;
+      this.voiceText = '';
+    }
+  }
+
+  /** 语音引擎事件回调：实时文字 / 失败（说完走 onAsrComplete） */
+  private onAsrState(state: AsrState, text: string): void {
+    if (state === AsrState.LISTENING) {
+      this.voiceState = AsrState.LISTENING;
+      // 实时上屏的是「识别原话」，整理后的干净标题要等 AI 整理阶段才落位
+      this.voiceRaw = text;
+    } else if (state === AsrState.ERROR) {
+      this.voiceState = AsrState.ERROR;
+      this.voiceHint = '识别不可用：请确认已允许麦克风权限，并在真机上使用';
+    }
+  }
+
+  /**
+   * 说完（引擎自动判停或手动完成）：进入 AI 自动整理三态流水线。
+   * 阶段1 落「标题 + 象限」，阶段2 再落「日期 + 重要」，字段逐行落位，全程无需再点按钮。
+   */
+  private async onAsrComplete(finalText: string): Promise<void> {
+    const raw: string = finalText.trim();
+    if (raw.length === 0) {
+      this.voiceState = AsrState.IDLE;
+      this.voiceHint = '没听清，请再试一次';
+      return;
+    }
+    this.voiceRaw = raw;
+    this.voiceState = AsrState.LISTENING;
+    this.voicePhase = 1;
+    this.voiceOrganizing = true;
+    let parsed: ParsedTask;
+    try {
+      parsed = await SmartAddService.parse(raw);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'voice parse failed: %{public}s', (err as Error).message);
+      parsed = new ParsedTask();
+      parsed.title = raw;
+    }
+    // 阶段1：标题与象限先落位，让用户先看到 AI 的核心判断
+    this.voiceText = parsed.title;
+    this.voiceTargetQuad = parsed.quadrant;
+    // 短暂停顿后进入阶段2：日期、重要标记补齐，四行落齐
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, 620);
+    });
+    this.voiceDue = parsed.dueAt;
+    this.voiceImportant = parsed.important;
+    this.voiceOrganizing = false;
+    this.voicePhase = 2;
+    this.voiceState = AsrState.DONE;
+  }
+
+  /** 手动兜底：点「完成识别」时主动收尾，最终仍走 onAsrComplete 同一条整理流水线 */
+  private finishVoice(): void {
+    this.asr.finish(this.voiceRaw);
+  }
+
+  /** 重说一次：清空结果并重新识别 */
+  private async retryVoice(): Promise<void> {
+    this.voiceText = '';
+    this.voiceRaw = '';
+    this.voicePhase = 0;
+    this.voiceOrganizing = false;
+    this.voiceTargetQuad = 0;
+    this.voiceDue = 0;
+    this.voiceImportant = false;
+    this.voiceHint = '';
+    this.voiceState = AsrState.IDLE;
+    await this.startVoice();
+  }
+
+  /** 关闭语音面板并释放引擎 */
+  private closeVoicePanel(): void {
+    this.asr.cancel();
+    this.showVoicePanel = false;
+    this.voiceText = '';
+    this.voiceRaw = '';
+    this.voicePhase = 0;
+    this.voiceOrganizing = false;
+    this.voiceTargetQuad = 0;
+    this.voiceDue = 0;
+    this.voiceImportant = false;
+    this.voiceState = AsrState.IDLE;
+    this.voiceHint = '';
+  }
+
+  /** 确认创建：把识别并解析后的内容写入待办库 */
+  private async confirmVoice(): Promise<void> {
+    const title: string = this.voiceText.trim();
+    if (title.length === 0) {
+      this.voiceHint = '还没有识别到内容';
+      return;
+    }
+    const target: number = this.voiceTargetQuad > 0 ? this.voiceTargetQuad : 2;
+    try {
+      const repo: TaskRepository = TaskRepository.getInstance();
+      await repo.insert(title, target, this.voiceDue, this.voiceImportant);
+      await this.afterChange();
+      this.toast('已创建：' + this.quadrantShort(target));
+      this.closeVoicePanel();
+    } catch (err) {
+      this.voiceHint = '创建失败：' + (err as Error).message;
     }
   }
 
@@ -1657,6 +1898,7 @@ struct Index {
     this.timelineInput = item.title;
     this.dockDue = item.dueAt;
     this.dockQuadrant = item.quadrant;
+    this.smartTargetQuad = 0;
     this.navTab = 0;
     this.showDock = true;
     setTimeout(() => {
@@ -2236,17 +2478,17 @@ struct Index {
         })
         .width('100%')
 
-        Row() {
+        Row({ space: 2 }) {
           SymbolGlyph($r('sys.symbol.xmark'))
             .fontSize(15)
             .fontColor([this.keyboardHintColor()])
+            .onClick(() => {
+              this.closeDock();
+            })
         }
         .height(40)
-        .padding({ left: 12, right: 12 })
+        .padding({ left: 6, right: 12 })
         .justifyContent(FlexAlign.Center)
-        .onClick(() => {
-          this.closeDock();
-        })
       }
       .width('100%')
 
@@ -2360,23 +2602,26 @@ struct Index {
     .shadow({ radius: 12, color: $r('app.color.shadow'), offsetX: 0, offsetY: 4 })
     .justifyContent(FlexAlign.Center)
     .animation({ duration: 300, curve: curves.springMotion() })
+    // 短按走 onClick（抬手触发，语义可靠）：直接弹半屏语音识别界面。
     .onClick(() => {
-      // 任意页签都回到时间轴并浮出新建输入行（键盘上方），不进全屏编辑器
-      this.dockEditId = 0;
-      this.dockEditImportant = false;
-      this.timelineInput = '';
-      this.dockDue = 0;
-      this.dockQuadrant = 0;
-      this.navTab = 0;
-      this.showDock = true;
-      setTimeout(() => {
-        try {
-          this.getUIContext().getFocusController().requestFocus('dockTitleInput');
-        } catch (err) {
-          hilog.warn(DOMAIN, TAG, 'requestFocus failed: %{public}s', (err as Error).message);
-        }
-      }, 60);
+      const dt: number = Date.now() - this.plusLongTime;
+      hilog.info(DOMAIN, TAG, 'PLTR navplus onClick dt=%{public}d', dt);
+      // 长按松手后系统会补发一次点击，用时间戳屏蔽，避免又弹语音面板
+      if (dt < 700) {
+        hilog.info(DOMAIN, TAG, 'PLTR navplus onClick SUPPRESSED');
+        return;
+      }
+      this.openVoicePanel();
     })
+    // 长按走官方手势，阈值 600ms：普通文字输入行。
+    .gesture(
+      LongPressGesture({ duration: 600, repeat: false })
+        .onAction((event: GestureEvent) => {
+          hilog.info(DOMAIN, TAG, 'PLTR navplus LONGPRESS fire');
+          this.plusLongTime = Date.now();
+          this.openDock();
+        })
+    )
   }
 
   @Builder
@@ -3771,6 +4016,283 @@ struct Index {
     .height('100%')
   }
 
+  /** 短按「+」的本地 AI 语音胶囊：HarmonyOS 端侧识别，说的话直接解析成待办 */
+  @Builder
+  VoicePanel() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.closeVoicePanel();
+        })
+
+      Column() {
+        // 华为 HarmonyOS 独有的本地 AI 标志（真机官方标识）
+        Row() {
+          Row() {
+            Image($r('app.media.harmony_white'))
+              .width(14)
+              .height(14)
+              .objectFit(ImageFit.Contain)
+          }
+          .width(22)
+          .height(22)
+          .borderRadius(6)
+          .backgroundColor($r('app.color.accent'))
+          .justifyContent(FlexAlign.Center)
+          Text('HarmonyOS 本地 AI')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.fg'))
+            .margin({ left: 7 })
+          Text('端侧识别 · 不上传')
+            .fontSize(11)
+            .fontColor($r('app.color.muted'))
+            .layoutWeight(1)
+            .margin({ left: 8 })
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(14)
+            .fontColor([$r('app.color.muted')])
+            .padding(4)
+            .onClick(() => {
+              this.closeVoicePanel();
+            })
+        }
+        .width('100%')
+        .margin({ bottom: 12 })
+
+        // 三段进度条：阶段0亮1段、阶段1亮2段、阶段2全亮；识别/整理期间跑马灯流光横扫
+        Stack() {
+          Row({ space: 4 }) {
+            Row()
+              .layoutWeight(1)
+              .height(3)
+              .borderRadius(2)
+              .backgroundColor($r('app.color.accent'))
+            Row()
+              .layoutWeight(1)
+              .height(3)
+              .borderRadius(2)
+              .backgroundColor(this.voicePhase >= 1 ? $r('app.color.accent') : $r('app.color.border'))
+            Row()
+              .layoutWeight(1)
+              .height(3)
+              .borderRadius(2)
+              .backgroundColor(this.voicePhase >= 2 ? $r('app.color.accent') : $r('app.color.border'))
+          }
+          .width('100%')
+          if (this.voicePhase < 2) {
+            Row()
+              .width('28%')
+              .height(3)
+              .borderRadius(2)
+              .linearGradient({
+                angle: 0,
+                colors: [['#00FFFFFF', 0], ['#FFFFFFFF', 0.5], ['#00FFFFFF', 1]]
+              })
+              .translate({ x: this.marqueeOn ? 260 : -80 })
+              .animation({ duration: 900, curve: Curve.EaseInOut })
+          }
+        }
+        .width('100%')
+        .height(3)
+        .clip(true)
+        .margin({ bottom: 12 })
+
+        // 状态行：圆点 + 三态文案（正在听 / AI 正在自动整理 / 已整理好）
+        Row({ space: 8 }) {
+          Row()
+            .width(7)
+            .height(7)
+            .borderRadius(4)
+            .backgroundColor($r('app.color.accent'))
+          Text(this.voicePhase === 0
+            ? '正在听，说出你要做的事…'
+            : (this.voicePhase === 1 ? 'AI 正在自动整理…' : '已整理好，确认后创建'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor($r('app.color.fg'))
+            .layoutWeight(1)
+          if (this.voiceOrganizing) {
+            Text('整理中')
+              .fontSize(11)
+              .fontColor($r('app.color.accent'))
+          }
+        }
+        .width('100%')
+        .margin({ bottom: 10 })
+
+        if (this.voiceState === AsrState.ERROR) {
+          Text(this.voiceHint.length > 0 ? this.voiceHint : '识别不可用')
+            .fontSize(13)
+            .fontColor($r('app.color.danger'))
+            .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding(8)
+        } else {
+          // 前后对照：识别原话（整理前）
+          Column({ space: 4 }) {
+            Text('识别原话')
+              .fontSize(12)
+              .fontColor($r('app.color.muted'))
+              .letterSpacing(1)
+            Text(this.voiceRaw.length > 0 ? this.voiceRaw : '例如：明天下午交报告，重要紧急')
+              .fontSize(13)
+              .fontColor($r('app.color.muted'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+              .lineHeight(19)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding({ top: 9, bottom: 9 })
+          .border({ width: { top: 0.5 }, color: $r('app.color.border') })
+
+          // 字段逐行落位：阶段1落标题+象限，阶段2再落日期+重要
+          Column() {
+            if (this.voicePhase >= 1) {
+              Row() {
+                Text('待办标题')
+                  .fontSize(12)
+                  .fontColor($r('app.color.muted'))
+                Text(this.voiceText)
+                  .fontSize(17)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.fg'))
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.End)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+              .border({ width: { bottom: 0.5 }, color: $r('app.color.border') })
+
+              Row() {
+                Text('归入象限')
+                  .fontSize(12)
+                  .fontColor($r('app.color.muted'))
+                Text(this.voiceTargetQuad > 0
+                  ? this.quadrantShort(this.voiceTargetQuad) + ' · Q' + this.voiceTargetQuad
+                  : '重要不急 · Q2')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.quadrantColor(this.voiceTargetQuad))
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+              .border({ width: { bottom: 0.5 }, color: $r('app.color.border') })
+            }
+
+            if (this.voicePhase >= 2) {
+              Row() {
+                Text('截止日期')
+                  .fontSize(12)
+                  .fontColor($r('app.color.muted'))
+                Text(this.voiceDue > 0 ? DateUtil.dueLabel(this.voiceDue) : '未设置')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor($r('app.color.fg'))
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+              .border({ width: { bottom: 0.5 }, color: $r('app.color.border') })
+
+              Row() {
+                Text('重要标记')
+                  .fontSize(12)
+                  .fontColor($r('app.color.muted'))
+                Text(this.voiceImportant ? '已标记' : '未标记')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.voiceImportant ? $r('app.color.danger') : $r('app.color.fg'))
+                  .layoutWeight(1)
+                  .textAlign(TextAlign.End)
+              }
+              .width('100%')
+              .padding({ top: 7, bottom: 7 })
+            }
+          }
+          .width('100%')
+          .border({ width: { top: 0.5 }, color: $r('app.color.border') })
+        }
+
+        // 主操作按钮：阶段0 完成识别（手动兜底）/ 阶段1 整理中禁用 / 阶段2 重说+创建
+        Row({ space: 8 }) {
+          if (this.voicePhase === 0) {
+            Text(this.asr.isListening() ? '说完点这里' : '开始说话')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.on_accent'))
+              .height(40)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .backgroundColor($r('app.color.accent'))
+              .borderRadius(20)
+              .onClick(() => {
+                this.finishVoice();
+              })
+          } else if (this.voicePhase === 1) {
+            Text('AI 正在自动整理…')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.accent'))
+              .height(40)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .backgroundColor($r('app.color.accent_soft'))
+              .borderRadius(20)
+          } else {
+            Text('重新说')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.fg'))
+              .height(40)
+              .width('32%')
+              .textAlign(TextAlign.Center)
+              .backgroundColor($r('app.color.glass'))
+              .border({ width: 0.5, color: $r('app.color.border') })
+              .borderRadius(20)
+              .onClick(() => {
+                this.retryVoice();
+              })
+            Text('创建待办')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.on_accent'))
+              .height(40)
+              .layoutWeight(1)
+              .textAlign(TextAlign.Center)
+              .backgroundColor($r('app.color.accent'))
+              .borderRadius(20)
+              .onClick(() => {
+                this.confirmVoice();
+              })
+          }
+        }
+        .width('100%')
+        .margin({ top: 12 })
+      }
+      .width('92%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 14 })
+      .backgroundColor($r('app.color.glass'))
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .borderRadius(28)
+      .shadow({ radius: 18, color: $r('app.color.shadow'), offsetX: 0, offsetY: 6 })
+      // 紧贴底部导航栏上方，不再占用半屏
+      .margin({ bottom: 72 })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   /** 设置分组标题：灰色小字，位于卡片外（参考系统设置风格） */
   @Builder
   GroupTitle(text: string) {
@@ -4903,6 +5425,10 @@ struct Index {
 
       if (this.showDone) {
         this.DonePanel()
+      }
+
+      if (this.showVoicePanel) {
+        this.VoicePanel()
       }
 
       if (!this.agreed) {

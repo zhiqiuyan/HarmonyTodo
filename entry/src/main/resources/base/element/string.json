@@ -47,6 +47,10 @@
     {
       "name": "reason_reminder",
       "value": "在待办截止日当天发出系统提醒，避免错过任务"
+    },
+    {
+      "name": "reason_microphone",
+      "value": "短按加号时用语音说出待办，借系统端侧识别转成文字，音频不上传服务器"
     }
   ]
 }
