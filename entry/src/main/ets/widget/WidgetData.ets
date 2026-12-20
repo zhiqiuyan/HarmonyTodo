@@ -140,7 +140,7 @@ export class WidgetData {
   /** 象限任务转卡片行：标题 + 逾期标记 + 到期标签 */
   private static toJson(list: TaskItem[]): WidgetTaskJson[] {
     const out: WidgetTaskJson[] = [];
-    for (let i = 0; i < list.length && out.length < 5; i++) {
+    for (let i = 0; i < list.length; i++) {
       const task: TaskItem = list[i];
       const item: WidgetTaskJson = {
         i: task.id,

@@ -49,15 +49,13 @@ struct Widget4x4 {
     return undefined;
   }
 
-  /** 4*4 格子小；标题两行换行时每格只展示 1 条，确保完整显示，总数仍在头部 */
-  private static MAX_LINES: number = 1;
-
+  /** 卡片不可滚动：每格最多展示 5 条，标题两行完整显示；放不下的整条不显示，避免最后一条被裁半 */
   private tasksOf(key: number): WTask4x4[] {
     const raw: string = key === 1 ? this.q1Json : key === 2 ? this.q2Json :
       key === 3 ? this.q3Json : this.q4Json;
     try {
       const list: WTask4x4[] = JSON.parse(raw) as WTask4x4[];
-      return list.slice(0, Widget4x4.MAX_LINES);
+      return list.slice(0, 5);
     } catch (err) {
       return [];
     }
@@ -100,16 +98,17 @@ struct Widget4x4 {
           .margin({ top: 1 })
       }
       .width(14)
-      .height(16)
+      .height(12)
       .alignContent(Alignment.TopStart)
       .onClick(() => {
         this.complete(item);
       })
 
       // 标题只负责打开应用，避免与左侧“完成”热区抢同一点击。
+      // 卡片不可滚动：标题两行完整显示，不用省略号截断；每格条数已限制，保证每条完整。
       Text(item.t)
         .fontSize(9)
-        .lineHeight(10)
+        .lineHeight(11)
         .fontColor(item.o ? $r('app.color.danger') : $r('app.color.fg'))
         .opacity(item.o ? 1 : 0.85)
         .maxLines(2)
@@ -120,6 +119,7 @@ struct Widget4x4 {
         })
     }
     .width('100%')
+    .alignItems(VerticalAlign.Top)
   }
 
   @Builder
@@ -157,8 +157,9 @@ struct Widget4x4 {
     }
     .layoutWeight(1)
     .height('100%')
-    .padding(5)
+    .padding(4)
     .borderRadius(12)
+    .clip(true)
     .backgroundColor(key === 1 ? $r('app.color.q1_bg') : key === 2 ? $r('app.color.q2_bg') :
       key === 3 ? $r('app.color.q3_bg') : $r('app.color.q4_bg'))
   }

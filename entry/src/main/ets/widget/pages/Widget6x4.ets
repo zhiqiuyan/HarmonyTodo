@@ -54,14 +54,13 @@ struct Widget6x4 {
     return undefined;
   }
 
+  /** 卡片不可滚动：每格最多展示 4 条，标题两行完整显示；放不下的整条不显示，避免最后一条被裁半 */
   private tasksOf(key: number): WTask6x4[] {
     const raw: string = key === 1 ? this.q1Json : key === 2 ? this.q2Json :
       key === 3 ? this.q3Json : this.q4Json;
     try {
       const list: WTask6x4[] = JSON.parse(raw) as WTask6x4[];
-      // 6*4 卡片高度有限：每格只展示 1 条，让标题能完整换行两行；总数仍在头部显示。
-      const max: number = 1;
-      return list.slice(0, max);
+      return list.slice(0, 4);
     } catch (err) {
       return [];
     }
@@ -104,8 +103,8 @@ struct Widget6x4 {
               .fontColor($r('app.color.danger'))
           }
         }
-        .width(12)
-        .height(12)
+        .width(11)
+        .height(11)
         .borderRadius(6)
         .border({
           width: 1.5,
@@ -113,16 +112,17 @@ struct Widget6x4 {
         })
         .margin({ top: 1 })
       }
-      .width(16)
-      .height(16)
+      .width(15)
+      .height(13)
       .alignContent(Alignment.TopStart)
       .onClick(() => {
         this.complete(item);
       })
 
+      // 卡片不可滚动：标题两行完整显示，不用省略号截断；每格条数已限制，保证每条完整。
       Text(item.t)
-        .fontSize(12)
-        .lineHeight(14)
+        .fontSize(11)
+        .lineHeight(13)
         .fontColor($r('app.color.fg'))
         .maxLines(2)
         .textOverflow({ overflow: TextOverflow.Clip })
@@ -165,7 +165,7 @@ struct Widget6x4 {
       .padding({ left: 2, right: 2 })
 
       if (this.tasksOf(key).length > 0) {
-        Column({ space: 3 }) {
+        Column({ space: 1 }) {
           ForEach(this.tasksOf(key), (item: WTask6x4) => {
             this.TaskLine(item)
           }, (item: WTask6x4) => `${key}-${item.i}`)
@@ -173,7 +173,7 @@ struct Widget6x4 {
         .width('100%')
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-        .margin({ top: 3 })
+        .margin({ top: 2 })
       } else {
         Column()
           .width('100%')
@@ -184,6 +184,7 @@ struct Widget6x4 {
     .height('100%')
     .padding(6)
     .borderRadius(16)
+    .clip(true)
     .backgroundColor(key === 1 ? $r('app.color.q1_bg') : key === 2 ? $r('app.color.q2_bg') :
       key === 3 ? $r('app.color.q3_bg') : $r('app.color.q4_bg'))
   }
