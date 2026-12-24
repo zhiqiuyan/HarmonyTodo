@@ -27,7 +27,7 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.1.4';
+const APP_VERSION: string = '2.1.5';
 /** 隐私合规：已接入 AGC 平台隐私托管服务，由系统统一展示隐私弹窗；应用内不再自建协议/隐私弹窗 */
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
 const GLASS_ALPHA: number = 20;

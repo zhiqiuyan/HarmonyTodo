@@ -5,7 +5,7 @@
 灵感来自 [jailedxiu/quadrant-todo](https://github.com/jailedxiu/quadrant-todo)（网页版象限待办）。本仓库是原生鸿蒙实现：任务默认只存在本机数据库，不依赖任何账号体系；需要跨设备或与系统日历联动时，再按需开启对应能力。
 
 - 应用包名：`com.zhiqiuyan.todo`
-- 版本：**2.1.4**
+- 版本：**2.1.5**
 - 技术要求：HarmonyOS 6.0（API 20）及以上
 
 ## 功能一览
@@ -164,6 +164,10 @@ quadrant-todo-harmony/
 - **数据**：本地 RDB 表 `task`，`account_id` 做账号隔离，`completed` 标记完成（不物理删除，便于统计「今日完成」）。
 - **卡片与界面同源**：`WidgetData.build()` 与主界面走同一个 `TaskRepository`，卡片只读不写，避免两套逻辑漂移。
 - **设置即时生效**：外观走 `setColorMode`、字号走 `setFontSizeScale`，都在 `loadContent` 之前应用，避免启动闪烁与字号跳变。
+
+## v2.1.5 修复
+
+1. 修复了一些 bug：4×4 桌面卡片文字内边距收紧（外圈 8→12vp、格内 4→6vp），文字不再贴近卡片边缘。
 
 ## v2.1.4 新增能力
 

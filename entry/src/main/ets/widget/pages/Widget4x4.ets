@@ -160,7 +160,7 @@ struct Widget4x4 {
     }
     .layoutWeight(1)
     .height('100%')
-    .padding(4)
+    .padding(6)
     .borderRadius(12)
     .clip(true)
     .backgroundColor(key === 1 ? $r('app.color.q1_bg') : key === 2 ? $r('app.color.q2_bg') :
@@ -224,7 +224,7 @@ struct Widget4x4 {
       }
       .width('100%')
       .height('100%')
-      .padding(8)
+      .padding(12)
       .onClick(() => {
         this.open();
       })
