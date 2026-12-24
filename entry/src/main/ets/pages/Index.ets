@@ -16,7 +16,6 @@ import {
 import { TaskRepository } from '../data/TaskRepository';
 import { AccountStore } from '../data/AccountStore';
 import { SettingsStore } from '../data/SettingsStore';
-import { PrefStore } from '../data/PrefStore';
 import { WidgetBridge } from '../data/WidgetBridge';
 import { HuaweiAuthService, HuaweiIdProfile } from '../data/HuaweiAuthService';
 import { BackupService, BackupResult } from '../data/BackupService';
@@ -28,9 +27,8 @@ import { DateUtil } from '../common/DateUtil';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'QuadrantTodo';
-const APP_VERSION: string = '2.0.5';
-/** 首启同意标记：卸载重装导致本机数据清空后，才会再次展示协议与隐私说明 */
-const KEY_AGREE_ACCEPTED: string = 'agree_accepted';
+const APP_VERSION: string = '2.1.3';
+/** 隐私合规：已接入 AGC 平台隐私托管服务，由系统统一展示隐私弹窗；应用内不再自建协议/隐私弹窗 */
 /** 全局玻璃磨砂不透明度固定 20%，不再提供设置项 */
 const GLASS_ALPHA: number = 20;
   /** 元旦装饰彩灯配色：红金蓝绿循环，深浅色下均清晰 */
@@ -165,9 +163,6 @@ struct Index {
   @State lightPhase: number = 0;
   private lightTimer: number = -1;
   @State showSettings: boolean = false;
-
-  /** 协议与隐私说明：false 时全屏展示首启页，同意前无法使用应用；设置内不再提供查看入口 */
-  @State agreed: boolean = true;
 
   /** 设置页两级菜单：-1=一级分类列表，0=通用 1=偏好 2=同步 3=关于；默认一级 */
   @State settingsGroup: number = -1;
@@ -351,9 +346,9 @@ struct Index {
     }
   }
 
-  /** 首启协议未确认前拦截返回键 */
+  /** 隐私弹窗由 AGC 平台隐私托管服务统一展示，应用内不再拦截返回键 */
   onBackPress(): boolean {
-    return !this.agreed;
+    return false;
   }
 
   /* ==================== 数据 ==================== */
@@ -376,7 +371,6 @@ struct Index {
         this.navLeft = false;
       }
       this.account = AccountStore.active();
-      this.agreed = PrefStore.getBool(KEY_AGREE_ACCEPTED, false);
 
       const repo: TaskRepository = TaskRepository.getInstance();
       await repo.init(context);
@@ -1064,6 +1058,11 @@ struct Index {
     return '次要不急';
   }
 
+  /** 语音面板当前生效象限：识别到明确信号前，先显示设置中的「新建默认象限」 */
+  private voiceQuad(): number {
+    return this.voiceTargetQuad > 0 ? this.voiceTargetQuad : this.settings.defaultQuadrant;
+  }
+
   /** 象限强调色：Q1 红 / Q2 蓝 / Q3 橙 / Q4 灰，用于整理台字段着色 */
   private quadrantColor(quadrant: number): Resource {
     if (quadrant === 1) {
@@ -1112,14 +1111,14 @@ struct Index {
     return false;
   }
 
-  /** 回车提交：修改态沿用原象限；新建态优先用智能落点，其次当前筛选象限，最后默认 Q2 */
+  /** 回车提交：修改态沿用原象限；新建态优先用智能落点，其次当前筛选象限，最后回落到设置中的「新建默认象限」 */
   private async commitTimelineInput(): Promise<void> {
     let target: number = this.dockQuadrant;
     if (this.dockEditId === 0) {
       if (this.smartTargetQuad > 0) {
         target = this.smartTargetQuad;
       } else {
-        target = this.timelineFilter !== 0 ? this.timelineFilter : 2;
+        target = this.timelineFilter !== 0 ? this.timelineFilter : this.settings.defaultQuadrant;
       }
     }
     const ok: boolean = await this.addToQuadrant(target);
@@ -1173,7 +1172,7 @@ struct Index {
     this.voiceRaw = '';
     this.voicePhase = 0;
     this.voiceOrganizing = false;
-    this.voiceTargetQuad = 0;
+    this.voiceTargetQuad = this.settings.defaultQuadrant;
     this.voiceDue = 0;
     this.voiceImportant = false;
     this.voiceHint = '';
@@ -1225,6 +1224,8 @@ struct Index {
     }
     this.voiceRaw = raw;
     this.voiceState = AsrState.LISTENING;
+    // 解析是异步的：进入阶段1时先把象限落在用户设置的默认值，解析完成后再按信号覆盖
+    this.voiceTargetQuad = this.settings.defaultQuadrant;
     this.voicePhase = 1;
     this.voiceOrganizing = true;
     let parsed: ParsedTask;
@@ -1235,9 +1236,10 @@ struct Index {
       parsed = new ParsedTask();
       parsed.title = raw;
     }
-    // 阶段1：标题与象限先落位，让用户先看到 AI 的核心判断
+    // 阶段1：标题与象限先落位，让用户先看到 AI 的核心判断；
+    // 文本中没有明确的「重要/紧急」信号时，象限回落到设置中的「新建默认象限」。
     this.voiceText = parsed.title;
-    this.voiceTargetQuad = parsed.quadrant;
+    this.voiceTargetQuad = parsed.hasQuadrantSignal ? parsed.quadrant : this.settings.defaultQuadrant;
     // 短暂停顿后进入阶段2：日期、重要标记补齐，四行落齐
     await new Promise<void>((resolve: () => void): void => {
       setTimeout(resolve, 620);
@@ -1260,7 +1262,7 @@ struct Index {
     this.voiceRaw = '';
     this.voicePhase = 0;
     this.voiceOrganizing = false;
-    this.voiceTargetQuad = 0;
+    this.voiceTargetQuad = this.settings.defaultQuadrant;
     this.voiceDue = 0;
     this.voiceImportant = false;
     this.voiceHint = '';
@@ -1290,7 +1292,7 @@ struct Index {
       this.voiceHint = '还没有识别到内容';
       return;
     }
-    const target: number = this.voiceTargetQuad > 0 ? this.voiceTargetQuad : 2;
+    const target: number = this.voiceTargetQuad > 0 ? this.voiceTargetQuad : this.settings.defaultQuadrant;
     try {
       const repo: TaskRepository = TaskRepository.getInstance();
       await repo.insert(title, target, this.voiceDue, this.voiceImportant);
@@ -1755,21 +1757,6 @@ struct Index {
       return '关于';
     }
     return '设置';
-  }
-
-  /** 同意首启协议与隐私说明：仅记录一次接受事实，后续启动不再弹出 */
-  private acceptAgreement(): void {
-    this.agreed = true;
-    PrefStore.put(KEY_AGREE_ACCEPTED, true).catch(() => {
-    });
-  }
-
-  /** 不同意：退出应用（数据仍保留在本机，下次启动会再次询问） */
-  private declineAgreement(): void {
-    if (this.ctx !== undefined) {
-      this.ctx.terminateSelf().catch(() => {
-      });
-    }
   }
 
   private confirmClearAll(): void {
@@ -4175,12 +4162,10 @@ struct Index {
                 Text('归入象限')
                   .fontSize(12)
                   .fontColor($r('app.color.muted'))
-                Text(this.voiceTargetQuad > 0
-                  ? this.quadrantShort(this.voiceTargetQuad) + ' · Q' + this.voiceTargetQuad
-                  : '重要不急 · Q2')
+                Text(this.quadrantShort(this.voiceQuad()) + ' · Q' + this.voiceQuad())
                   .fontSize(13)
                   .fontWeight(FontWeight.Bold)
-                  .fontColor(this.quadrantColor(this.voiceTargetQuad))
+                  .fontColor(this.quadrantColor(this.voiceQuad()))
                   .layoutWeight(1)
                   .textAlign(TextAlign.End)
               }
@@ -4354,123 +4339,6 @@ struct Index {
       .fontColor($r('app.color.muted'))
       .width('100%')
       .margin({ top: 4 })
-  }
-
-  /** 协议/隐私正文段落：标题与正文等宽左对齐，避免文字错位 */
-  @Builder
-  AgreementSection(title: string, body: string) {
-    Column({ space: 8 }) {
-      Text(title)
-        .fontSize(15)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.fg'))
-        .width('100%')
-        .textAlign(TextAlign.Start)
-      Text(body)
-        .fontSize(13)
-        .lineHeight(22)
-        .fontColor($r('app.color.fg'))
-        .width('100%')
-        .textAlign(TextAlign.Start)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  /** 首启全屏展示用户协议与隐私说明；同意后设置内不再提供查看入口 */
-  @Builder
-  AgreementPanel() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column() {
-        Text('用户协议与隐私说明')
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.fg'))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-        Text('请完整阅读用户协议与隐私说明')
-          .fontSize(12)
-          .fontColor($r('app.color.muted'))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-          .margin({ top: 4 })
-
-        Scroll() {
-          Column({ space: 16 }) {
-            Text('在使用 象限待办（下称「本软件」）之前，请仔细阅读并充分理解用户协议与隐私说明。点击「同意并继续」即视为您已阅读、理解并接受全部内容；如不同意，请点击「不同意并退出」，停止使用本软件。')
-              .fontSize(13)
-              .lineHeight(22)
-              .fontColor($r('app.color.fg'))
-              .width('100%')
-              .textAlign(TextAlign.Start)
-
-            this.AgreementSection('一、软件性质与知识产权',
-              '本软件由作者独立开发，源码通过 GitHub（仓库 quadrant-todo）公开，供学习研究与非商业使用；软件的界面设计、图标、文档等内容归作者所有。请在遵循仓库附带许可的前提下使用与分发，不得去除或篡改本软件的版权与来源声明后再分发，不得将本软件用于任何违法违规用途。')
-
-            this.AgreementSection('二、数据与隐私',
-              '任务数据默认仅保存在本机数据库中，本软件不会在后台上传您的任何数据。仅当您主动开启「本机日历」功能时，相关数据才会写入系统日历，且可随时在设置中关闭。卸载本软件即清除全部本地数据。')
-
-            this.AgreementSection('三、第三方服务',
-              '华为账号仅用于标识本机数据归属；系统日历等功能依赖相应第三方提供的服务，其可用性、准确性与安全性由服务提供方负责，作者对第三方服务的变更或中断不承担责任。')
-
-            this.AgreementSection('四、隐私说明',
-              '本应用仅在本机保存您创建的任务、分类与设置，不上传任务内容到任何服务器。除您主动开启的本机日历功能外，本应用不访问其他云服务，也不收集通讯录、位置、相册等非必要信息。')
-
-            this.AgreementSection('五、数据存储与备份',
-              '任务数据默认保存在本机数据库（RDB）。设置中的「导出到文件」「从文件恢复」通过系统文件选择器完成，备份文件仅存于您选择的位置；您清除应用数据或卸载应用时，全部本地数据将一并删除。')
-
-            this.AgreementSection('六、免责声明',
-              '本软件按「现状」提供，不作出任何形式的担保。因系统故障、误操作、卸载重装或其他原因导致的任务数据丢失或损坏，作者不承担责任；重要数据请通过「导出到文件」定期自行备份。本软件写入系统日历功能在具体设备上的实际表现以真机为准。')
-
-            this.AgreementSection('七、展示方式',
-              '本协议与隐私说明仅在首次安装启动时展示一次，点击「同意并继续」后不再重复弹出。卸载应用或清除应用数据后重新安装，将再次展示。')
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-          .padding({ left: 2, right: 2, top: 10, bottom: 10 })
-        }
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-        .align(Alignment.Top)
-        .margin({ top: 14 })
-
-        Button() {
-          Text('同意并继续')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.selectedTextColor())
-        }
-        .width('100%')
-        .height(44)
-        .backgroundColor(this.accentSelectedGlass())
-        .backgroundBlurStyle(BlurStyle.Thin)
-        .onClick(() => {
-          this.acceptAgreement();
-        })
-
-        Button() {
-          Text('不同意并退出')
-            .fontSize(15)
-            .fontColor($r('app.color.fg'))
-        }
-        .width('100%')
-        .height(44)
-        .backgroundColor($r('app.color.glass'))
-        .backgroundBlurStyle(BlurStyle.Thin)
-        .margin({ top: 10 })
-        .onClick(() => {
-          this.declineAgreement();
-        })
-      }
-      .width('100%')
-      .height('100%')
-      .padding(20)
-      .backgroundColor($r('app.color.card'))
-      .borderRadius(0)
-      .shadow({ radius: 24, color: $r('app.color.shadow'), offsetX: 0, offsetY: 8 })
-    }
-    .width('100%')
-    .height('100%')
   }
 
   /** 设置独立页（四页签第 4 页）：全屏显示，页头 + 分组滚动内容 */
@@ -5430,10 +5298,6 @@ struct Index {
       if (this.showVoicePanel) {
         this.VoicePanel()
       }
-
-      if (!this.agreed) {
-        this.AgreementPanel()
-      }
       }
       .width('100%')
       .height('100%')
@@ -5445,7 +5309,7 @@ struct Index {
 
       // 元旦彩灯串：独立浮层直接挂在状态栏下方、页头之上（三个内容页通用）。
       // 不占布局空间、不改动任何页面排布；命中透传，点击照常落到下面的内容上。
-      if (this.settings.newYearTheme && this.navTab !== 3 && !this.showEditor && this.agreed) {
+      if (this.settings.newYearTheme && this.navTab !== 3 && !this.showEditor) {
         Column() {
           this.DecorLights()
         }

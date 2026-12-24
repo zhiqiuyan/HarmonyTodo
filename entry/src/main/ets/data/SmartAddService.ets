@@ -23,6 +23,8 @@ export class ParsedTask {
   important: boolean = false;
   /** 是否识别到明确日期 */
   hasDate: boolean = false;
+  /** 文本中是否出现明确的「重要/紧急」信号；为 false 时由调用方回落到用户设置的默认象限 */
+  hasQuadrantSignal: boolean = false;
   /** 识别来源：ai=官方实体抽取命中；local=本地规则兜底 */
   source: string = 'local';
 }
@@ -136,6 +138,7 @@ export class SmartAddService {
     const urgent: boolean = SmartAddService.containsAny(
       text, ['紧急', '马上', '立刻', '立即', '尽快', '火速', '赶紧', '今天内', '今天下班前', '下班前', '来不及', '加急']);
     result.important = important;
+    result.hasQuadrantSignal = important || urgent;
     if (important && urgent) {
       result.quadrant = Q1; // 重要且紧急 -> Q1
     } else if (important) {

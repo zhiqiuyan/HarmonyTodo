@@ -26,7 +26,7 @@ if command -v python3 >/dev/null 2>&1; then PYTHON=python3; else PYTHON=python; 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SIG_DIR="$PROJECT_DIR/signature"
 DIST_DIR="$PROJECT_DIR/dist"
-BUNDLE_NAME="${BUNDLE_NAME:-cn.yanzhiqiu.todo}"
+BUNDLE_NAME="${BUNDLE_NAME:-com.zhiqiuyan.todo}"
 API_VERSION="${API_VERSION:-20}"
 
 IN_HAP="${1:-$PROJECT_DIR/entry/build/default/outputs/default/entry-default-unsigned.hap}"

@@ -155,7 +155,7 @@ export class ReminderService {
       snoozeTimes: 0,
       tapDismissed: true,
       wantAgent: {
-        pkgName: 'cn.yanzhiqiu.todo',
+        pkgName: 'com.zhiqiuyan.todo',
         abilityName: 'EntryAbility'
       }
     };
