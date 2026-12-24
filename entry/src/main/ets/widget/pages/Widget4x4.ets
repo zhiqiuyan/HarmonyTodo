@@ -1,5 +1,6 @@
 /**
  * 4*4 桌面卡片（中卡片，接近方形）
+ * 与 6*4 卡片保持同一套视觉：顶栏为每日一言 + 今日完成；
  * 四象限铺满整卡：每格头部是加粗名称与计数，格内直接列出该象限的任务标题。
  */
 let storage4x4: LocalStorage = new LocalStorage();
@@ -30,6 +31,7 @@ interface WTask4x4 {
 struct Widget4x4 {
   @LocalStorageProp('accountName') accountName: string = '我';
   @LocalStorageProp('total') total: number = 0;
+  @LocalStorageProp('doneToday') doneToday: number = 0;
   @LocalStorageProp('q1') q1: number = 0;
   @LocalStorageProp('q2') q2: number = 0;
   @LocalStorageProp('q3') q3: number = 0;
@@ -38,6 +40,7 @@ struct Widget4x4 {
   @LocalStorageProp('q2Json') q2Json: string = '[]';
   @LocalStorageProp('q3Json') q3Json: string = '[]';
   @LocalStorageProp('q4Json') q4Json: string = '[]';
+  @LocalStorageProp('quoteText') quoteText: string = '';
   @LocalStorageProp('bgKey') bgKey: number = 0;
   @LocalStorageProp('imgSrc') imgSrc: string = '';
 
@@ -49,13 +52,13 @@ struct Widget4x4 {
     return undefined;
   }
 
-  /** 卡片不可滚动：每格最多展示 5 条，标题两行完整显示；放不下的整条不显示，避免最后一条被裁半 */
+  /** 卡片不可滚动：顶栏每日一言占去一行高度，每格最多展示 4 条，标题两行完整显示；放不下的整条不显示 */
   private tasksOf(key: number): WTask4x4[] {
     const raw: string = key === 1 ? this.q1Json : key === 2 ? this.q2Json :
       key === 3 ? this.q3Json : this.q4Json;
     try {
       const list: WTask4x4[] = JSON.parse(raw) as WTask4x4[];
-      return list.slice(0, 5);
+      return list.slice(0, 4);
     } catch (err) {
       return [];
     }
@@ -186,6 +189,25 @@ struct Widget4x4 {
       }
 
       Column({ space: 4 }) {
+      // 顶栏与 6*4 卡片一致：每日一言 + 今日已完成；窄卡字号略收，保证完整显示
+      Row() {
+        Text(this.quoteText)
+          .fontSize(8)
+          .fontColor($r('app.color.muted'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        Text(`已完成 ${this.doneToday}`)
+          .fontSize(8)
+          .fontColor($r('app.color.fg'))
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .backgroundColor($r('app.color.card'))
+          .borderRadius(8)
+          .margin({ left: 4 })
+      }
+      .width('100%')
+
       Row({ space: 6 }) {
         this.Cell(1, '重要紧急')
         this.Cell(2, '重要不急')
